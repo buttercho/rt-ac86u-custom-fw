@@ -74,3 +74,52 @@ Open **Actions -> Build & Verify RT-AC86U Custom Firmware** on GitHub (starts au
   scp RT-AC86U_386.14_2_ubi.w admin@192.168.1.1:/tmp/fw.w
   ssh admin@192.168.1.1 "sha256sum /tmp/fw.w && /sbin/hnd-write /tmp/fw.w && reboot"
   ```
+
+---
+
+## Branches & Protected Refs
+- **`main`:** Approved **Set 1** security backports, CVE fixes, NVRAM/JFFS longevity protections, and ARMv8 Crypto/conntrack tuning (`patches/001..005`).
+- **`set2-static-opt`:** Set 1 **plus** 29 Set 2 static-analysis CPU, RAM, memory-leak, UAF, and `BCM4906` SMP/IRQ/RPS optimizations (`patches/006..009` + `wsdd2` `llmnr.c` OOM guard `A-11`), preserving Broadcom `Runner` (`pktrunner`) and `Flow Cache` (`pktflow`/`fc`).
+- **Protected Baseline Refs (do NOT rewrite or delete):** `set1-baseline` (`9e0e766055984605c7e15c60a1b9337b8638bd34`) and tag `v386.14_2-sec2026-set1` (`76b23f285fd859e253a509ea609e7abe185e0126`).
+
+---
+
+## Build, Fix & Verification Walkthrough (for User & Future Agents)
+
+This section records every major root cause resolved during CI bring-up so future rebuilds and upgrades do not regress known `386.14_2` / `94908HND` / Ubuntu 24.04 runner pitfalls.
+
+### 1. Resolved Build & Linking Issues
+- **Dropbear `3004.388` `asus_openssl_crypt` Symbol (`scripts/apply_backports.sh`):** `dropbear/src/svr-authpasswd.c` synced from Merlin `3004.388` called `asus_openssl_crypt()`, a `3004.388`-only closed-source `spwenc.o` symbol absent from `386.14_2`. Removed the unused `crypt_buf` + fallback block so `svr_auth_password()` uses standard glibc `crypt()`, enforced with a fail-closed check in both `apply_backports.sh` and `tests/audit_build_graph.py`.
+- **`dropbear`, `libcap-ng`, `expat` & 64-bit `libresolv.so.2` (`patches/005-bcm4906-perf-crypto-sysctl-makefile.patch`):**
+  - Synced stripped `expat 2.10.0` `libexpat.so` into `$(BCM_FSBUILD_DIR)/public/lib/libexpat.so` in both `reinstall:` and `expat-2.0.1-install:`.
+  - Updated `dropbear/config.h:` to use `-Wl,--as-needed` with conditional `-lptcsrv`, and added `--without-python --without-python3` to `libcap-ng/configure:`.
+  - Installed 64-bit `aarch64` `libresolv.so.2` alongside `libnss_dns.so.2` so Stage 3 dynamic symbol closure passes for 64-bit HND utilities.
+- **BusyBox 1.25.1 & `httpd`/`wsdd2` Pre-Flight Fixes:** Removed BusyBox >1.30 `ARCHIVE_EXTRACT_UNCONDITIONAL` from the 1.25.1 `tar` `S_IFLNK` guard; replaced out-of-loop `continue` in `httpd/web.c` StarHub guard; resolved OpenSSL 1.1 `TEST_skip` and 32-bit `-march` flags.
+
+### 2. Stage 1–5 Verification & CI Pipeline Hardening
+- **Stage 1 (`tests/stage1_prebuild_gate.sh`, `tests/stage1_syntax_preflight.py`, `tests/audit_build_graph.py`):** Added syntax pre-flights for `httpd`/`rc`, `wsdd2` (`-DASUSWRT -std=gnu99`), and `dropbear` `svr-authpasswd.c` (`-fsyntax-only -Werror=implicit-function-declaration` with `HAVE_STRUCT_*` glibc guards for `fake-rfc2553.h`); enforced `--without-python3`, `BCM_FSBUILD_DIR` `libexpat.so` sync, and zero `asus_openssl_crypt` references.
+- **Stage 2 (`tests/run_stage2_local_and_ci.sh`):** Pinned `cppcheck --platform=unix32`, gated `llmnr` checks on Set 2, and validated all backported C logic under ASan + UBSan + GCC `-fanalyzer`.
+- **Stage 3 (`tests/stage3_rootfs_elf_ko_audit.py`):** Switched `readelf` to `-d -D -Ws` so `sstrip`-stripped (`e_shnum=0`) binaries retain full dynamic symbol auditing; added `extract_elf_pt_load_digest()` (masking zeroed section headers) for `libexpat.so` parity; added `.rela__versions` relocation handling on AArch64 `.ko` modules; resolved `/usr/bwdpi` peer `.so` symbols; and allowlisted legitimate 64-bit HND kernel-facing utilities including `/sbin/ldconfig`.
+- **Stage 4 (`tests/stage4_qemu_smoke.sh`):** Auto-selects supported 32-bit/64-bit QEMU ARM CPU models (preferring `-cpu max` for ARMv8-A+CRC), sets `OPENSSL_CONF=/dev/null` under QEMU to prevent host OpenSSL 3 provider config collisions, uses `openssl speed -evp aes-128-gcm` for OpenSSL 1.1, adds `/usr/lib` and `/usr/lib/ebtables` to `LD_PATHS_64`, and verifies `/rom/etc/ssl/certs/ca-certificates.crt` + `ca-bundle.crt`.
+- **Stage 5 (`tests/stage5_image_forensics.py`):** Expanded `_ubi.w` size window to `22–88 MiB` for the RT-AC86U's `256 MB` NAND, supporting both pure-UBI and `bcmImageMaker --ubifs` (`JFFS2` `bootfs` + `BcmFsTag` + `UBI#` PEBs) layouts with full-image `RT-AC86U` token scan fallback.
+- **CI Workflow (`.github/workflows/build-rt-ac86u.yml`):** Builds `fw-build:20.04` as a non-root user with `ccache` installed in a single Docker build step, surfaces Stage 1–5 bulleted errors and `make[N]: ***` failures as GitHub `::error::` annotations, harvests failures with `make -k` (`PROFILE=94908HND`, `BUILD_NAME=RT-AC86U`), audits `targets/94908HND/fs` (fallback `fs.install`), and automatically prunes old failed/non-`buttercho` workflow runs.
+
+### 3. Local Pre-Flight Verification & Rebuild Guide (for Future Agents)
+Run these checks locally before pushing any patch, backport, or test changes:
+```bash
+# 1. Verify backport definitions & patch hygiene (no full toolchain required)
+./scripts/apply_backports.sh --check-only
+
+# 2. Run Stage 1 pre-build gates (patch dry-run, closed-source blob contracts, ABI asserts, syntax preflight)
+./tests/stage1_prebuild_gate.sh
+
+# 3. Run Stage 2 ASan/UBSan/-fanalyzer/cppcheck + Stage 3 & Stage 5 self-tests
+./tests/run_stage2_local_and_ci.sh
+python3 ./tests/stage3_rootfs_elf_ko_audit.py --self-test
+python3 ./tests/stage5_image_forensics.py --self-test
+```
+
+### 4. Git & CI Hygiene Rules for Contributors / Agents
+- **Commit Author:** Always author/commit as `buttercho <1497613+buttercho@users.noreply.github.com>` with zero PII anywhere in the repository.
+- **Docs-Only Commits:** Include `[skip ci]` in the commit subject when editing `README.md` only on `main` so GitHub Actions does not run an unnecessary 60-minute firmware build.
+- **Protected Refs:** Never force-push or modify `set1-baseline` or tag `v386.14_2-sec2026-set1`.
