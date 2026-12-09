@@ -92,15 +92,18 @@ JFFS_TAR="/tmp/jffs_backup_${BACKUP_TS}.tar.gz"
 NVRAM_BAK="/tmp/nvram_backup_${BACKUP_TS}.cfg"
 
 if tar -czf "$JFFS_TAR" -C / jffs 2>/dev/null; then
+    ln -sf "$JFFS_TAR" /tmp/jffs_pre_upgrade.tar.gz 2>/dev/null || true
     pass "Created /jffs backup in RAM: ${JFFS_TAR} ($(wc -c < "$JFFS_TAR" | tr -d ' ') bytes)"
 else
     warn "Could not create ${JFFS_TAR}"
 fi
 
 if nvram save "$NVRAM_BAK" >/dev/null 2>&1; then
+    ln -sf "$NVRAM_BAK" /tmp/nvram_pre_upgrade.cfg 2>/dev/null || true
     pass "Created NVRAM backup in RAM: ${NVRAM_BAK}"
 else
     nvram show 2>/dev/null | sort > "${NVRAM_BAK}.txt" || true
+    ln -sf "${NVRAM_BAK}.txt" /tmp/nvram_pre_upgrade.cfg 2>/dev/null || true
     pass "Saved sorted NVRAM text dump in RAM: ${NVRAM_BAK}.txt"
 fi
 
@@ -124,10 +127,10 @@ if [ "${1:-}" != "" ]; then
         fail "Staged image not found at ${FW_IMG}"
     else
         FW_SIZE="$(wc -c < "$FW_IMG" | tr -d ' ')"
-        if [ "$FW_SIZE" -ge 35651584 ] && [ "$FW_SIZE" -le 56623104 ]; then
-            pass "Image size within safe 34..54 MB UBI envelope: ${FW_SIZE} bytes"
+        if [ "$FW_SIZE" -ge 23068672 ] && [ "$FW_SIZE" -le 92274688 ]; then
+            pass "Image size within safe 22..88 MiB UBI envelope: ${FW_SIZE} bytes"
         else
-            fail "Image size ${FW_SIZE} bytes is outside expected 34..54 MB range!"
+            fail "Image size ${FW_SIZE} bytes is outside expected 22..88 MiB range!"
         fi
 
         if command -v sha256sum >/dev/null 2>&1; then

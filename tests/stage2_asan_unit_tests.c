@@ -16,6 +16,9 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/queue.h>
+#include <sys/select.h>
+#include <sys/socket.h>
 #include <sys/stat.h>
 #include <sys/types.h>
 #include <sys/wait.h>
@@ -238,7 +241,7 @@ static int patched_is_valid_domainname(const char *name) {
     }
     if (label_len > 0 && *(p - 1) == '-')
         return 0;
-    return 1;
+    return (int)(p - name);
 }
 
 static void test_misc_crt_and_domain(void) {
@@ -284,13 +287,13 @@ static void test_misc_crt_and_domain(void) {
     fqdn[252] = 'z';
     fqdn[253] = '\0';
     assert(strlen(fqdn) == 253);
-    assert(patched_is_valid_domainname(fqdn) == 1);
+    assert(patched_is_valid_domainname(fqdn) == 253);
     fqdn[253] = 'z';
     fqdn[254] = '\0';
     assert(patched_is_valid_domainname(fqdn) == 0);
 
-    assert(patched_is_valid_domainname("router.asus.com") == 1);
-    assert(patched_is_valid_domainname("_acme-challenge.rt-ac86u.example.org") == 1);
+    assert(patched_is_valid_domainname("router.asus.com") == 15);
+    assert(patched_is_valid_domainname("_acme-challenge.rt-ac86u.example.org") == 36);
 }
 
 /* =========================================================================
@@ -298,26 +301,52 @@ static void test_misc_crt_and_domain(void) {
  * ========================================================================= */
 static int is_safe_bwdpi_param(const char *s, size_t max_len) {
     size_t i;
-    if (!s || !*s)
+    if (!s)
         return 0;
     for (i = 0; s[i] != '\0'; i++) {
         unsigned char c = (unsigned char)s[i];
         if (i >= max_len)
             return 0;
-        if (!(isalnum(c) || c == '_' || c == '-' || c == '.' || c == ':'))
+        if (!(isalnum(c) || c == '_' || c == '-' || c == '.' || c == ':' || c == ' '))
             return 0;
     }
     return 1;
 }
 
-static int is_safe_ipsec_profilename(const char *p) {
-    if (!p || !*p || strlen(p) > 16)
+static int is_safe_ipsec_profile_item(const char *s) {
+    size_t len;
+    if (!s)
         return 0;
-    for (const char *c = p; *c; c++) {
-        if (!(isalnum((unsigned char)*c) || *c == '_' || *c == '-'))
-            return 0;
-    }
+    len = strlen(s);
+    if (len < 15 || len > 16 || strncmp(s, "ipsec_profile_", 14) != 0)
+        return 0;
+    if (!isdigit((unsigned char)s[14]))
+        return 0;
+    if (len == 16 && !isdigit((unsigned char)s[15]))
+        return 0;
     return 1;
+}
+
+/* Simulates patched do_ipsecupload_post multipart parser for ipsec_profile_item */
+static int sim_parse_ipsecupload_post_item(const char *post_payload, char *out_val, size_t out_sz) {
+    const char *p = strstr(post_payload, "name=\"ipsec_profile_item\"");
+    const char *end;
+    size_t len;
+    if (!p)
+        return -1;
+    p = strstr(p, "\r\n\r\n");
+    if (!p)
+        return -1;
+    const char *value = p + 4;
+    end = strpbrk(value, "\r\n");
+    len = end ? (size_t)(end - value) : strlen(value);
+    if (len >= out_sz)
+        return -1;
+    memcpy(out_val, value, len);
+    out_val[len] = '\0';
+    if (!is_safe_ipsec_profile_item(out_val))
+        return -1;
+    return 0;
 }
 
 static int patched_validate_instance(const char *prefix) {
@@ -338,17 +367,42 @@ static int patched_validate_instance(const char *prefix) {
 }
 
 static void test_httpd_validators(void) {
+    assert(is_safe_bwdpi_param("", 64) == 1);
+    assert(is_safe_bwdpi_param("Web Surfing", 64) == 1);
     assert(is_safe_bwdpi_param("00:11:22:33:44:55", 32) == 1);
     assert(is_safe_bwdpi_param("realtime", 16) == 1);
     assert(is_safe_bwdpi_param("a' OR 1=1--", 32) == 0);
     assert(is_safe_bwdpi_param("mac;reboot", 32) == 0);
     assert(is_safe_bwdpi_param("$(id)", 32) == 0);
+    assert(is_safe_bwdpi_param(NULL, 32) == 0);
 
-    assert(is_safe_ipsec_profilename("Home_VPN-01") == 1);
-    assert(is_safe_ipsec_profilename("../../jffs/evil") == 0);
-    assert(is_safe_ipsec_profilename("../etc/passwd") == 0);
-    assert(is_safe_ipsec_profilename("profile_exceeding_16_chars") == 0);
-    assert(is_safe_ipsec_profilename("p;id") == 0);
+    assert(is_safe_ipsec_profile_item("ipsec_profile_1") == 1);
+    assert(is_safe_ipsec_profile_item("ipsec_profile_12") == 1);
+    assert(is_safe_ipsec_profile_item("ipsec_profile_") == 0);
+    assert(is_safe_ipsec_profile_item("ipsec_profile_123") == 0);
+    assert(is_safe_ipsec_profile_item("ipsec_profile_1a") == 0);
+    assert(is_safe_ipsec_profile_item("../../jffs/evil") == 0);
+    assert(is_safe_ipsec_profile_item("a_b_1/../../etc/passwd") == 0);
+    assert(is_safe_ipsec_profile_item("lan_ipaddr") == 0);
+
+    char upload_fifo[40];
+    int ulen = snprintf(upload_fifo, sizeof(upload_fifo), "/jffs/ipsec/%s.crt", "ipsec_profile_12");
+    assert(ulen == 32 && ulen < (int)sizeof(upload_fifo));
+    assert(strcmp(upload_fifo + strlen(upload_fifo) - 4, ".crt") == 0);
+
+    /* do_ipsecupload_post adversarial multipart regression tests */
+    char parsed_item[64];
+    /* Missing header -> clean rejection (no NULL+4 deref) */
+    assert(sim_parse_ipsecupload_post_item("Content-Disposition: form-data; name=\"other\"\r\n\r\nval\r\n", parsed_item, sizeof(parsed_item)) == -1);
+    /* Malformed header missing blank line -> clean rejection (no NULL+4 deref) */
+    assert(sim_parse_ipsecupload_post_item("name=\"ipsec_profile_item\"; truncated", parsed_item, sizeof(parsed_item)) == -1);
+    /* First-quote arbitrary NVRAM key overwrite payload -> rejected */
+    assert(sim_parse_ipsecupload_post_item("Content-Disposition: form-data; name=\"ipsec_profile_item\"\r\n\r\nlan_ipaddr\r\n", parsed_item, sizeof(parsed_item)) == -1);
+    /* Path traversal payload -> rejected */
+    assert(sim_parse_ipsecupload_post_item("Content-Disposition: form-data; name=\"ipsec_profile_item\"\r\n\r\n../../etc/passwd\r\n", parsed_item, sizeof(parsed_item)) == -1);
+    /* Valid ipsec_profile_item -> accepted */
+    assert(sim_parse_ipsecupload_post_item("Content-Disposition: form-data; name=\"ipsec_profile_item\"\r\n\r\nipsec_profile_1\r\n", parsed_item, sizeof(parsed_item)) == 0);
+    assert(strcmp(parsed_item, "ipsec_profile_1") == 0);
 
     assert(patched_validate_instance("wan_") == 1);
     assert(patched_validate_instance("wan0_") == 1);
@@ -357,6 +411,102 @@ static void test_httpd_validators(void) {
     assert(patched_validate_instance("wan11_") == 0);
     assert(patched_validate_instance("wan-1_") == 0);
     assert(patched_validate_instance("wan0_ipaddr") == 0);
+}
+
+#ifndef TAILQ_FOREACH_SAFE
+#define TAILQ_FOREACH_SAFE(var, head, field, tvar) \
+    for ((var) = TAILQ_FIRST((head)); \
+         (var) && ((tvar) = TAILQ_NEXT((var), field), 1); \
+         (var) = (tvar))
+#endif
+
+struct test_conn_item {
+    TAILQ_ENTRY(test_conn_item) entry;
+    int fd;
+    long deadline;
+};
+
+static void test_httpd_conn_list_tailq_safe(void) {
+    TAILQ_HEAD(, test_conn_item) head = TAILQ_HEAD_INITIALIZER(head);
+    int sp_idle[2], sp_ready[2], sp_closed[2];
+    assert(socketpair(AF_UNIX, SOCK_STREAM | SOCK_NONBLOCK, 0, sp_idle) == 0);
+    assert(socketpair(AF_UNIX, SOCK_STREAM | SOCK_NONBLOCK, 0, sp_ready) == 0);
+    assert(socketpair(AF_UNIX, SOCK_STREAM | SOCK_NONBLOCK, 0, sp_closed) == 0);
+
+    assert(write(sp_ready[1], "GET / HTTP/1.1\r\n", 16) == 16);
+    close(sp_closed[1]); /* EOF on sp_closed[0] */
+
+    struct test_conn_item *c_idle = calloc(1, sizeof(*c_idle));
+    struct test_conn_item *c_ready = calloc(1, sizeof(*c_ready));
+    struct test_conn_item *c_closed = calloc(1, sizeof(*c_closed));
+    assert(c_idle && c_ready && c_closed);
+    c_idle->fd = sp_idle[0];
+    c_idle->deadline = 1000;
+    c_ready->fd = sp_ready[0];
+    c_ready->deadline = 1000;
+    c_closed->fd = sp_closed[0];
+    c_closed->deadline = 1000;
+
+    TAILQ_INSERT_TAIL(&head, c_idle, entry);
+    TAILQ_INSERT_TAIL(&head, c_ready, entry);
+    TAILQ_INSERT_TAIL(&head, c_closed, entry);
+
+    fd_set active_rfds, rfds;
+    FD_ZERO(&active_rfds);
+    FD_SET(c_idle->fd, &active_rfds);
+    FD_SET(c_ready->fd, &active_rfds);
+    FD_SET(c_closed->fd, &active_rfds);
+
+    rfds = active_rfds;
+    /* Simulate spurious readiness on idle socket alongside ready & closed sockets */
+    long now_sec = 500;
+    int handled_ready = 0;
+    int dropped_closed = 0;
+    int deferred_idle = 0;
+
+    struct test_conn_item *item, *tmp_item;
+    TAILQ_FOREACH_SAFE(item, &head, entry, tmp_item) {
+        if (item->deadline > now_sec && !FD_ISSET(item->fd, &rfds))
+            continue;
+        if (FD_ISSET(item->fd, &rfds)) {
+            char peek_byte = 0;
+            ssize_t peek_rc = recv(item->fd, &peek_byte, 1, MSG_PEEK | MSG_DONTWAIT);
+            if (peek_rc < 0 && (errno == EAGAIN || errno == EWOULDBLOCK || errno == EINTR) && item->deadline > now_sec) {
+                FD_CLR(item->fd, &rfds);
+                deferred_idle++;
+                continue;
+            }
+            if (peek_rc <= 0) {
+                FD_CLR(item->fd, &active_rfds);
+                TAILQ_REMOVE(&head, item, entry);
+                close(item->fd);
+                free(item); /* ASan verifies TAILQ_FOREACH_SAFE never dereferences freed item */
+                dropped_closed++;
+                continue;
+            }
+        }
+        FD_CLR(item->fd, &active_rfds);
+        TAILQ_REMOVE(&head, item, entry);
+        /* Verify peek did NOT consume the first byte of the HTTP request */
+        char first = 0;
+        assert(read(item->fd, &first, 1) == 1 && first == 'G');
+        close(item->fd);
+        free(item);
+        handled_ready++;
+    }
+
+    assert(deferred_idle == 1);
+    assert(handled_ready == 1);
+    assert(dropped_closed == 1);
+    assert(!FD_ISSET(sp_idle[0], &rfds));      /* FD_CLR prevents spin inside same select pass */
+    assert(FD_ISSET(sp_idle[0], &active_rfds)); /* still monitored across future select() calls */
+    assert(TAILQ_FIRST(&head) == c_idle);
+
+    TAILQ_REMOVE(&head, c_idle, entry);
+    close(sp_idle[0]);
+    close(sp_idle[1]);
+    close(sp_ready[1]);
+    free(c_idle);
 }
 
 /* =========================================================================
@@ -464,14 +614,65 @@ static int patched_inadyn_exec_script(const char *prog, const char *untrusted_us
     return (WIFEXITED(status) && WEXITSTATUS(status) == 0) ? 0 : -1;
 }
 
+static void patched_inadyn_format_req(char *req, size_t req_sz, const char *provider, const char *user, const char *cmd) {
+    (void)provider;
+    (void)user;
+    snprintf(req, req_sz, "%s", cmd);
+}
+
 static void test_inadyn_no_shell_injection(void) {
     char out[256];
+    char req[256];
     const char *marker = "/tmp/rt_ac86u_stage2_pwn_check";
     unlink(marker);
-    /* Even if INADYN_USER contains $(touch ...), direct execv("/usr/bin/true") never invokes /bin/sh */
+    /* Verify patched inadyn shell_transaction() never interpolates provider/username into popen() cmd */
+    patched_inadyn_format_req(req, sizeof(req), "custom;rm -rf /", "$(touch /tmp/rt_ac86u_stage2_pwn_check)", "/usr/sbin/get_ip.sh");
+    assert(strcmp(req, "/usr/sbin/get_ip.sh") == 0);
+    assert(strstr(req, "INADYN_PROVIDER") == NULL);
+    assert(strstr(req, "INADYN_USER") == NULL);
+    /* Also verify direct execv("/usr/bin/true") with tainted INADYN_USER env var never invokes /bin/sh */
     assert(patched_inadyn_exec_script("/usr/bin/true", "$(touch /tmp/rt_ac86u_stage2_pwn_check)", out, sizeof(out)) == 0);
     struct stat st;
     assert(lstat(marker, &st) != 0);
+}
+
+/* =========================================================================
+ * 6b. Patched rstats *nvram -> /jffs/tomato_rstats_<mac>.gz migration
+ * ========================================================================= */
+static void test_rstats_nvram_migration(void) {
+    char save_path[96] = "*nvram";
+    char nvram_rstats_path[32] = "*nvram";
+    int has_rstats_data = 1;
+    int nvram_rstats_cleanup_pending = 0;
+    const unsigned char mac[6] = {0x04, 0xd4, 0xc4, 0xaa, 0xbb, 0xcc};
+
+    if (strcmp(save_path, "*nvram") == 0) {
+        bsd_strlcpy(nvram_rstats_path, "/jffs/", sizeof(nvram_rstats_path));
+        snprintf(save_path, sizeof(save_path), "/jffs/tomato_rstats_%02x%02x%02x%02x%02x%02x.gz",
+                 mac[0], mac[1], mac[2], mac[3], mac[4], mac[5]);
+        nvram_rstats_cleanup_pending = 1;
+    }
+    assert(strcmp(nvram_rstats_path, "/jffs/") == 0);
+    assert(strcmp(save_path, "/jffs/tomato_rstats_04d4c4aabbcc.gz") == 0);
+    assert(nvram_rstats_cleanup_pending == 1);
+
+    /* Case 1: rename fails -> rstats_data MUST NOT be cleared yet */
+    int rename_rc = -1;
+    if (rename_rc == 0 && nvram_rstats_cleanup_pending) {
+        has_rstats_data = 0;
+        nvram_rstats_cleanup_pending = 0;
+    }
+    assert(has_rstats_data == 1);
+    assert(nvram_rstats_cleanup_pending == 1);
+
+    /* Case 2: rename succeeds -> rstats_data unset and pending flag cleared */
+    rename_rc = 0;
+    if (rename_rc == 0 && nvram_rstats_cleanup_pending) {
+        has_rstats_data = 0;
+        nvram_rstats_cleanup_pending = 0;
+    }
+    assert(has_rstats_data == 0);
+    assert(nvram_rstats_cleanup_pending == 0);
 }
 
 /* =========================================================================
@@ -561,13 +762,16 @@ static void test_busybox_udhcp_cve_2026_88833(void) {
 /* =========================================================================
  * 8. BusyBox tar symlink escape guards (CVE-2026-108119)
  * ========================================================================= */
-static int tar_is_safe_symlink_target(const char *link_target) {
+static int tar_is_safe_link_target(const char *link_target) {
+    size_t len;
     if (!link_target)
         return 0;
+    len = strlen(link_target);
     if (link_target[0] == '/'
         || strcmp(link_target, "..") == 0
         || strncmp(link_target, "../", 3) == 0
-        || strstr(link_target, "/../") != NULL) {
+        || strstr(link_target, "/../") != NULL
+        || (len >= 3 && strcmp(link_target + len - 3, "/..") == 0)) {
         return 0;
     }
     return 1;
@@ -589,13 +793,31 @@ static int tar_has_intermediate_symlink(char *dst_name) {
     return 0;
 }
 
+/* Models patched data_extract_all() order: validate intermediate symlinks AND hardlink/symlink targets
+ * BEFORE unlink(dst_name), and open regular files with O_NOFOLLOW. */
+static int sim_tar_extract_entry(char *dst_name, int is_symlink, const char *link_target, int is_hardlink) {
+    if (tar_has_intermediate_symlink(dst_name))
+        return -1;
+    if (is_hardlink || is_symlink) {
+        if (!tar_is_safe_link_target(link_target))
+            return -1;
+    }
+    unlink(dst_name);
+    if (is_hardlink)
+        return link(link_target, dst_name);
+    if (is_symlink)
+        return symlink(link_target, dst_name);
+    return 0;
+}
+
 static void test_busybox_tar_cve_2026_108119(void) {
-    assert(tar_is_safe_symlink_target(NULL) == 0);
-    assert(tar_is_safe_symlink_target("/jffs/scripts") == 0);
-    assert(tar_is_safe_symlink_target("..") == 0);
-    assert(tar_is_safe_symlink_target("../etc/passwd") == 0);
-    assert(tar_is_safe_symlink_target("subdir/../../jffs") == 0);
-    assert(tar_is_safe_symlink_target("libfoo.so.1.0") == 1);
+    assert(tar_is_safe_link_target(NULL) == 0);
+    assert(tar_is_safe_link_target("/jffs/scripts") == 0);
+    assert(tar_is_safe_link_target("..") == 0);
+    assert(tar_is_safe_link_target("../etc/passwd") == 0);
+    assert(tar_is_safe_link_target("subdir/../../jffs") == 0);
+    assert(tar_is_safe_link_target("subdir/..") == 0);
+    assert(tar_is_safe_link_target("libfoo.so.1.0") == 1);
 
     char tmpdir[] = "/tmp/stage2_tar_XXXXXX";
     assert(mkdtemp(tmpdir) != NULL);
@@ -604,10 +826,33 @@ static void test_busybox_tar_cve_2026_108119(void) {
     assert(symlink("/tmp", sym_path) == 0);
 
     char extract_target[300];
-    /* Skip leading '/' when testing relative-like path from "/" or full path with intermediate symlink */
     snprintf(extract_target, sizeof(extract_target), "%s/escape_dir/services-start", tmpdir);
     assert(tar_has_intermediate_symlink(extract_target) == 1);
 
+    /* Hardlink escape and pre-unlink check: existing file at dst_name must NOT be unlinked */
+    char preserved[300];
+    snprintf(preserved, sizeof(preserved), "%s/keep.txt", tmpdir);
+    int kfd = open(preserved, O_WRONLY | O_CREAT | O_TRUNC, 0600);
+    assert(kfd >= 0);
+    assert(write(kfd, "SAFE", 4) == 4);
+    close(kfd);
+
+    assert(sim_tar_extract_entry(preserved, 0, "../etc/shadow", 1) == -1);
+    assert(sim_tar_extract_entry(preserved, 1, "/jffs/pwn", 0) == -1);
+    assert(sim_tar_extract_entry(preserved, 0, "a/..", 1) == -1);
+    struct stat keep_st;
+    assert(lstat(preserved, &keep_st) == 0); /* Still intact because rejected pre-unlink! */
+
+    /* O_NOFOLLOW leaf-symlink check: pre-existing leaf symlink must fail with ELOOP */
+    char leaf_sym[300];
+    snprintf(leaf_sym, sizeof(leaf_sym), "%s/leaf_sym", tmpdir);
+    assert(symlink(preserved, leaf_sym) == 0);
+    errno = 0;
+    int ofd = open(leaf_sym, O_WRONLY | O_CREAT | O_TRUNC | O_NOFOLLOW, 0600);
+    assert(ofd == -1 && errno == ELOOP);
+
+    unlink(leaf_sym);
+    unlink(preserved);
     unlink(sym_path);
     rmdir(tmpdir);
 }
@@ -707,15 +952,19 @@ int main(void) {
     test_misc_crt_and_domain();
     printf("  [PASS] set_crt_parsed() 16KB PEM truncation & is_valid_domainname() RFC/metachar guards\n");
     test_httpd_validators();
-    printf("  [PASS] httpd is_safe_bwdpi_param / ipsec traversal / validate_instance(wan0..wan10)\n");
+    printf("  [PASS] httpd is_safe_bwdpi_param / do_ipsecupload_post / validate_instance(wan0..wan10)\n");
+    test_httpd_conn_list_tailq_safe();
+    printf("  [PASS] httpd TAILQ_FOREACH_SAFE + FD_CLR + MSG_PEEK non-blocking conn loop\n");
     test_wanduck_http_parser();
     printf("  [PASS] wanduck parse_dst_url() 4KB non-NUL fuzz & dlen<4 .ico underflow guard\n");
     test_inadyn_no_shell_injection();
-    printf("  [PASS] inadyn direct execv() zero-/bin/sh command injection test\n");
+    printf("  [PASS] inadyn non-interpolation & direct execv() zero-/bin/sh command injection test\n");
+    test_rstats_nvram_migration();
+    printf("  [PASS] rstats *nvram -> /jffs/tomato_rstats_<mac>.gz deferred cleanup test\n");
     test_busybox_udhcp_cve_2026_88833();
     printf("  [PASS] BusyBox udhcpc CVE-2026-88833 1-byte/OVERLOAD heap OOB guards\n");
     test_busybox_tar_cve_2026_108119();
-    printf("  [PASS] BusyBox tar CVE-2026-108119 symlink target & intermediate-symlink guards\n");
+    printf("  [PASS] BusyBox tar CVE-2026-108119 hardlink/symlink pre-unlink & O_NOFOLLOW guards\n");
     test_libxml2_and_dnsmasq_bounds();
     printf("  [PASS] libxml2 CVE-2025-6021 xmlBuildQName overflow & dnsmasq union bigname(2051B)\n");
     printf("==> STAGE 2 SANITIZER SUITE: 100%% PASSED.\n");

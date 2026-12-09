@@ -167,7 +167,7 @@ def write_reports(dist_dir: str, info: dict[str, object]) -> None:
 - **Image Filename:** `{info['filename']}`
 - **SHA-256:** `{info['sha256']}`
 - **Image Size:** `{info['size_bytes']}` bytes (`{info['size_mib']} MiB`)
-- **Free `LINUX_MTD` (64 MiB) Wear-Leveling Margin:** `{info['free_mtd_margin_mib']} MiB`
+- **Free `LINUX_MTD` (92 MiB) Wear-Leveling Margin:** `{info['free_mtd_margin_mib']} MiB`
 - **Contiguous `128 KiB` `UBI#` Eraseblocks:** `{info['ubi_peb_count']}`
 - **Broadcom `WFI_TAG` Chip ID (`0x4908`) Verified:** `{info['has_bcm4908_wfi_chipid']}`
 - **ASUS `addvtoken` Model Tag (`RT-AC86U`) Verified:** `{info['has_rt_ac86u_token']}`

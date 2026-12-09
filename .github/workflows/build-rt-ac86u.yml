@@ -28,6 +28,7 @@ jobs:
     env:
       MERLIN_BASE_COMMIT: "6a5df61aab6f3fa2dffc518994d42e4f2a27fb2b"
       TOOLCHAIN_COMMIT: "d1af80e6b6686a4edc680386c09a8361453dd5c1"
+      AM_BUILDTOOLS_COMMIT: "b667c2bcda5a2ac84c176360a3fe2cd28c1aa6ae"
 
     steps:
       - name: Delete old completed failed/cancelled workflow runs
@@ -125,7 +126,12 @@ jobs:
         run: |
           set -o pipefail
           if ! (
-            git clone --depth 1 https://github.com/Asuswrt-Merlin/am-buildtools.git "${GITHUB_WORKSPACE}/am-buildtools"
+            rm -rf "${GITHUB_WORKSPACE}/am-buildtools"
+            mkdir -p "${GITHUB_WORKSPACE}/am-buildtools"
+            git -C "${GITHUB_WORKSPACE}/am-buildtools" init
+            git -C "${GITHUB_WORKSPACE}/am-buildtools" remote add origin https://github.com/Asuswrt-Merlin/am-buildtools.git
+            git -C "${GITHUB_WORKSPACE}/am-buildtools" fetch --depth 1 origin "${AM_BUILDTOOLS_COMMIT}"
+            git -C "${GITHUB_WORKSPACE}/am-buildtools" checkout FETCH_HEAD
             printf '\nRUN apt-get update && apt-get install -y --no-install-recommends ccache && rm -rf /var/lib/apt/lists/*\n' >> "${GITHUB_WORKSPACE}/am-buildtools/docker/Dockerfile"
             docker build --build-arg UBUNTU_VERSION=20.04 -t fw-build:20.04 "${GITHUB_WORKSPACE}/am-buildtools/docker"
 

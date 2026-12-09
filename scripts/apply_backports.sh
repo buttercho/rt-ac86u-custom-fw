@@ -396,7 +396,7 @@ patch_exact(
     "CVE-2026-88833 udhcp_get_option OVERLOAD len>=1"
 )
 
-# 2. BusyBox 1.25.1 tar symlink traversal & NULL link_target guard (CVE-2026-108119)
+# 2. BusyBox 1.25.1 tar symlink/hardlink traversal, NULL link_target & O_NOFOLLOW guard (CVE-2026-108119)
 patch_exact(
     "release/src/router/busybox/archival/libarchive/data_extract_all.c",
     """\tif (archive_handle->ah_flags & ARCHIVE_CREATE_LEADING_DIRS) {
@@ -425,6 +425,21 @@ patch_exact(
 \t\t\tp++;
 \t\t}
 \t}
+\t/* CVE-2026-108119: validate hardlink & symlink targets BEFORE creating dirs or unlinking dst_name */
+\tif (hard_link || S_ISLNK(file_header->mode)) {
+\t\tconst char *lt = hard_link ? hard_link : file_header->link_target;
+\t\tif (!lt
+\t\t || lt[0] == '/'
+\t\t || strcmp(lt, "..") == 0
+\t\t || strncmp(lt, "../", 3) == 0
+\t\t || strstr(lt, "/../") != NULL
+\t\t || (strlen(lt) >= 3 && strcmp(lt + strlen(lt) - 3, "/..") == 0)
+\t\t) {
+\t\t\tbb_error_msg("skipping unsafe %slink %s", hard_link ? "hard" : "sym", dst_name);
+\t\t\tdata_skip(archive_handle);
+\t\t\tgoto ret;
+\t\t}
+\t}
 \tif (archive_handle->ah_flags & ARCHIVE_CREATE_LEADING_DIRS) {
 \t\tchar *slash = strrchr(dst_name, '/');
 \t\tif (slash) {
@@ -433,7 +448,21 @@ patch_exact(
 \t\t\t*slash = '/';
 \t\t}
 \t}""",
-    "CVE-2026-108119 tar intermediate symlink traversal guard"
+    "CVE-2026-108119 tar intermediate symlink & pre-unlink link target guard"
+)
+
+patch_exact(
+    "release/src/router/busybox/archival/libarchive/data_extract_all.c",
+    """\t\tif (archive_handle->ah_flags & ARCHIVE_O_TRUNC)
+\t\t\tflags = O_WRONLY | O_CREAT | O_TRUNC;
+\t\tdst_nameN = dst_name;""",
+    """\t\tif (archive_handle->ah_flags & ARCHIVE_O_TRUNC)
+\t\t\tflags = O_WRONLY | O_CREAT | O_TRUNC;
+#ifdef O_NOFOLLOW
+\t\tflags |= O_NOFOLLOW;
+#endif
+\t\tdst_nameN = dst_name;""",
+    "CVE-2026-108119 tar S_IFREG O_NOFOLLOW leaf guard"
 )
 
 patch_exact(
@@ -443,20 +472,11 @@ patch_exact(
 //TODO: what if file_header->link_target == NULL (say, corrupted tarball?)
 \t\tres = symlink(file_header->link_target, dst_name);""",
     """\tcase S_IFLNK:
-\t\t/* Symlink (with NULL & CVE-2026-108119 unsafe target rejection) */
-\t\tif (!file_header->link_target
-\t\t || file_header->link_target[0] == '/'
-\t\t || strcmp(file_header->link_target, "..") == 0
-\t\t || strncmp(file_header->link_target, "../", 3) == 0
-\t\t || strstr(file_header->link_target, "/../") != NULL
-\t\t || (strlen(file_header->link_target) >= 3
-\t\t     && strcmp(file_header->link_target + strlen(file_header->link_target) - 3, "/..") == 0)
-\t\t) {
-\t\t\tbb_error_msg("skipping unsafe symlink %s", dst_name);
+\t\t/* Symlink (target already validated pre-unlink; keep defensive NULL guard) */
+\t\tif (!file_header->link_target)
 \t\t\tbreak;
-\t\t}
 \t\tres = symlink(file_header->link_target, dst_name);""",
-    "CVE-2026-108119 tar S_IFLNK target guard"
+    "CVE-2026-108119 tar S_IFLNK NULL guard"
 )
 
 # 3. libxml2 2.10.4 xmlBuildQName 32-bit integer/stack overflow (CVE-2025-6021, keeps libxml2.so.2)

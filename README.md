@@ -30,17 +30,17 @@ Self-contained patchset, dependency backport orchestrator, 5-stage fail-closed v
 - **`002-shared-httpd-security.patch`:** Removes `/tmp/share` PATH hijack in `_eval()`, fixes `fd2str()` `ssize_t`, `remove_dups()`, `set_crt_parsed()`, `is_valid_domainname()`, `do_ipsecupload_post` traversal, `validate_instance()` `wan0..wan10`, `ej_bwdpi_*Stat` injection, `update_*.asp` auth, non-blocking TLS peek, `HttpOnly; SameSite=Lax` cookie, `syscmd.sh` disablement, and Site Survey SSID XSS (`htmlEncode`).
 - **`003-wanduck-rc-firewall-dnssec.patch`:** Fixes `inadyn` `popen()` shell injection, 12 `wanduck` memory/failover bugs, IANA 2024 DNSSEC KSK `38696`, `dnsmasq` `cache-size=4096`/`neg-ttl=60`, `pcp_allow_thirdparty`, `#ifdef RTCONFIG_IPV6` DNS Director DoT typo, and `rc/usb.c` `POOL_MOUNT_ROOT` OOB guards.
 - **`004-ac86u-longevity-nvram-dcd-jffs.patch`:** Protects `128 KB` `/data/.kernel_nvram.setting` (`87.5%` headroom warning + `rstats` `*nvram` $\rightarrow$ `/jffs/` auto-migration), suppresses `dcd` `print-fatal-signals` log spam + gates `dcd` on `TM_EULA=1`, and cuts `/jffs/syslog.log` NAND wear by `30x` (`60s` $\rightarrow$ `30m`).
-- **`005-bcm4906-perf-crypto-sysctl-makefile.patch`:** Enables 64-bit kernel `CONFIG_ARM64_CRYPTO=y` (`AES`, `GHASH/PMULL`, `SHA1/2`, `CRC32`), `-march=armv8-a+crc+crypto -mtune=cortex-a53` on standalone daemons, `cpu_wait=1` idle SoC cooling (`-6 to -10 °C`), and `ct_max=65536` / RFC 5382 conntrack tuning while preserving `Runner` + `Flow Cache` `~940 Mbps` HW NAT.
+- **`005-bcm4906-perf-crypto-sysctl-makefile.patch`:** Enables 64-bit kernel `CONFIG_ARM64_CRYPTO=y` (`AES`, `GHASH/PMULL`, `SHA1/2`, `CRC32`; plus OpenSSL runtime `AT_HWCAP` AES/PMULL/SHA acceleration), `-march=armv8-a+crc -mtune=cortex-a53` on standalone daemons, `cpu_wait=1` idle SoC cooling (`-6 to -10 °C`), and `ct_max=65536` / RFC 5382 conntrack tuning while preserving `Runner` + `Flow Cache` `~940 Mbps` HW NAT.
 
 ---
 
 ## 5-Stage Fail-Closed Automated Verification Pipeline (`tests/`)
 
-1. **`tests/stage1_prebuild_gate.sh` (`check_blob_contracts.py` + `abi_asserts.c`):** Verifies zero-fuzz patch application, audits all 41 closed-source `.o` blobs (`639` `GLOBAL UND` symbols) against our `target.mak` flags and C diffs, and runs cross-compiler soft-float / `struct nvram_tuple` / AArch64 crypto `_Static_assert`s.
+1. **`tests/stage1_prebuild_gate.sh` (`check_blob_contracts.py` + `abi_asserts.c`):** Verifies zero-fuzz patch application, audits all 55 closed-source `.o` blobs (`httpd`, `rc`, and `shared`) against our `target.mak` flags and C diffs, and runs cross-compiler soft-float / `struct nvram_tuple` / AArch64 crypto `_Static_assert`s.
 2. **`tests/run_stage2_local_and_ci.sh` (`stage2_asan_unit_tests.c`):** Compiles & executes unit/fuzz tests under `GCC AddressSanitizer + UBSan`, `GCC -fanalyzer`, and `cppcheck`.
 3. **`tests/stage3_rootfs_elf_ko_audit.py`:** Audits 100% of built ELF binaries/`.so` libraries (`DT_NEEDED` + transitive `UND` symbol closure, soft-float `0x5000200` vs 64-bit `ebtables`, `libexpat.so` parity, stripped-bloat absence) and 100% of `4.1.27` `.ko` kernel modules (`vermagic` + 64-bit `__versions` symbol CRCs against `Module.symvers`).
 4. **`tests/stage4_qemu_smoke.sh`:** Runs the cross-compiled ARM/AArch64 binaries live under `qemu-arm-static -cpu cortex-a53` (`openssl`, `dnsmasq --test` with KSK `38696`, `dropbear`, `openvpn --genkey`, `sqlite3`, `curl`, `wget`, `miniupnpd`, `busybox`, `ebtables`, plus `node --check` on `.asp` JS).
-5. **`tests/stage5_image_forensics.py`:** Confirms zero `*cferom*` files exist, validates `UBI#` PEB stride + `34–54 MiB` size margin + Broadcom `0x4908` `WFI_TAG` + `RT-AC86U` `addvtoken`, and emits `SHA256SUMS.txt` + `TEST_REPORT.md`.
+5. **`tests/stage5_image_forensics.py`:** Confirms zero `*cferom*` files exist, validates `UBI#` PEB stride + `22–88 MiB` size margin + Broadcom `0x4908` `WFI_TAG` + `RT-AC86U` `addvtoken`, and emits `SHA256SUMS.txt` + `TEST_REPORT.md`.
 
 ---
 
@@ -63,7 +63,7 @@ Open **Actions -> Build & Verify RT-AC86U Custom Firmware** on GitHub (starts au
    ```bash
    scp preflash_check_on_router.sh admin@192.168.1.1:/tmp/
    ssh admin@192.168.1.1 "sh /tmp/preflash_check_on_router.sh"
-   scp admin@192.168.1.1:/tmp/jffs_pre_upgrade.tar.gz admin@192.168.1.1:/tmp/nvram_pre_upgrade.bin .
+   scp admin@192.168.1.1:/tmp/jffs_pre_upgrade.tar.gz admin@192.168.1.1:/tmp/nvram_pre_upgrade.cfg .
    ```
    *(If free RAM is below `180 MB`, reboot the router before uploading via WebUI so `httpd` has `4x` image buffer headroom.)*
 
