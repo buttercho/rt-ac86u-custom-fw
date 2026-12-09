@@ -1,5 +1,5 @@
 diff --git a/release/src/router/Makefile b/release/src/router/Makefile
-index 7496899..90dfddd 100644
+index 4c58561..15e6884 100644
 --- a/release/src/router/Makefile
 +++ b/release/src/router/Makefile
 @@ -5194,11 +5194,11 @@ endif
@@ -64,7 +64,7 @@ index 4ff1838..79b59a2 100644
  	fprintf(fp, "remote %s %d\n", cconf->addr, cconf->port);
  	if (cconf->auth_mode == OVPN_AUTH_STATIC) {
 diff --git a/release/src/router/rc/sysdeps/init-broadcom.c b/release/src/router/rc/sysdeps/init-broadcom.c
-index fd22b38..00305eb 100644
+index fd22b38..e5d02a7 100644
 --- a/release/src/router/rc/sysdeps/init-broadcom.c
 +++ b/release/src/router/rc/sysdeps/init-broadcom.c
 @@ -98,6 +98,9 @@
@@ -97,11 +97,29 @@ index fd22b38..00305eb 100644
  #if defined(RTCONFIG_HND_ROUTER_AX)
  	set_wltxpower();
  #endif
-@@ -5197,6 +5206,58 @@ void tweak_process_affinity(pid_t pid, unsigned int cpumask)
+@@ -5197,6 +5206,79 @@ void tweak_process_affinity(pid_t pid, unsigned int cpumask)
  	sched_setaffinity(pid, sizeof(cpu_set_t), &cpuset);
  }
  
-+#if defined(RTAC86U) || defined(GTAC2900)
++#if defined(HND_ROUTER) && (defined(RTAC86U) || defined(GTAC2900))
++static void bcm4906_set_rx_rps(const char *ifname, const char *cpu_mask, const char *flow_cnt)
++{
++	char path[96];
++
++	if (!ifname || !*ifname)
++		return;
++	if (cpu_mask && *cpu_mask) {
++		snprintf(path, sizeof(path), "/sys/class/net/%s/queues/rx-0/rps_cpus", ifname);
++		if (access(path, W_OK) == 0)
++			f_write_string(path, cpu_mask, 0, 0);
++	}
++	if (flow_cnt && *flow_cnt) {
++		snprintf(path, sizeof(path), "/sys/class/net/%s/queues/rx-0/rps_flow_cnt", ifname);
++		if (access(path, W_OK) == 0)
++			f_write_string(path, flow_cnt, 0, 0);
++	}
++}
++
 +static void bcm4906_tune_smp_and_rps(void)
 +{
 +	pid_t pid;
@@ -142,21 +160,24 @@ index fd22b38..00305eb 100644
 +		fclose(fp);
 +	}
 +
-+	/* Configure software fallback RPS/RFS across both CPUs (Runner/Flow Cache stays 100% active) */
-+	f_write_string("/proc/sys/net/core/rps_sock_flow_entries", "32768", 0, 0);
-+	set_iface_ps("br0", 3);
-+	set_iface_ps("eth0", 3);
-+	if (access("/sys/class/net/br0/queues/rx-0/rps_flow_cnt", W_OK) == 0)
-+		f_write_string("/sys/class/net/br0/queues/rx-0/rps_flow_cnt", "4096", 0, 0);
-+	if (access("/sys/class/net/eth0/queues/rx-0/rps_flow_cnt", W_OK) == 0)
-+		f_write_string("/sys/class/net/eth0/queues/rx-0/rps_flow_cnt", "4096", 0, 0);
++	/* Configure software fallback RPS/RFS across both CPUs on wired Runner/bridge interfaces
++	 * (leaves Wi-Fi dhd interfaces eth5/eth6 on their dedicated dhd threads + split IRQs;
++	 * Runner/Flow Cache remains 100% active) */
++	{
++		static const char *const rps_ifaces[] = { "br0", "eth0", "eth1", "eth2", "eth3", "eth4" };
++		size_t i;
++
++		f_write_string("/proc/sys/net/core/rps_sock_flow_entries", "32768", 0, 0);
++		for (i = 0; i < sizeof(rps_ifaces) / sizeof(rps_ifaces[0]); i++)
++			bcm4906_set_rx_rps(rps_ifaces[i], "3", "4096");
++	}
 +}
 +#endif
 +
  void init_others(void)
  {
  #if defined(RTCONFIG_HND_ROUTER_AX_6756)
-@@ -5210,6 +5271,10 @@ void init_others(void)
+@@ -5210,6 +5292,10 @@ void init_others(void)
  	f_write_string("/proc/sys/net/core/rmem_default", "262144", 0, 0);
  	f_write_string("/proc/sys/net/core/rmem_max", "1048576", 0, 0);
  	f_write_string("/proc/sys/vm/vfs_cache_pressure", "150", 0, 0);
@@ -167,11 +188,13 @@ index fd22b38..00305eb 100644
  
  #ifdef GTAC2900
  	update_cfe_ac2900();
-@@ -5219,6 +5284,7 @@ void init_others(void)
+@@ -5219,6 +5305,9 @@ void init_others(void)
  		system("pwr config --wait off");
  	else
  		system("pwr config --wait on");
++#if defined(HND_ROUTER)
 +	bcm4906_tune_smp_and_rps();
++#endif
  #endif
  #if defined(RTAX88U) || defined(RTAX92U)
  	if(nvram_match("HwVer", "1.0")) {

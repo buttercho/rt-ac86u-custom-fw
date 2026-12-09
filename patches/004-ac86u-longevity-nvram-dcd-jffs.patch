@@ -1,55 +1,8 @@
-diff --git a/release/src/router/rstats/rstats.c b/release/src/router/rstats/rstats.c
---- a/release/src/router/rstats/rstats.c
-+++ b/release/src/router/rstats/rstats.c
-@@ -349,6 +349,11 @@
- 	sprintf(hgz, "%s.gz", history_fn);
- 
- 	if (strcmp(save_path, "*nvram") == 0) {
-+		/* Protect 128 KB (131072 B) NVRAM on RT-AC86U: auto-migrate *nvram to /jffs/ */
-+		nvram_set("rstats_path", "/jffs/");
-+		strlcpy(save_path, "/jffs/", sizeof(save_path));
-+	}
-+	if (0) {
- 		if (!wait_action_idle(10)) {
- 			//_dprintf("%s: busy, not saving\n", __FUNCTION__);
- 			return;
-diff --git a/release/src/router/www/Tools_OtherSettings.asp b/release/src/router/www/Tools_OtherSettings.asp
---- a/release/src/router/www/Tools_OtherSettings.asp
-+++ b/release/src/router/www/Tools_OtherSettings.asp
-@@ -460,7 +460,8 @@
- 	}
- 	else if (rstats_loc === "*nvram")
- 	{
--		document.form.rstats_location.value = "2";
-+		document.form.rstats_location.value = "1";
-+		document.form.rstats_path.value = "/jffs/";
- 	}
- 	else
- 	{
-@@ -529,10 +530,7 @@
- 
- 	showLoading();
- 
--	if (document.form.rstats_location.value == "2")
--	{
--		document.form.rstats_path.value = "*nvram";
--	} else if (document.form.rstats_location.value == "0")
-+	if (document.form.rstats_location.value == "0")
- 	{
- 		document.form.rstats_path.value = "";
- 	}
-@@ -686,7 +684,6 @@
- 							<select name="rstats_location" class="input_option" onchange="hide_rstats_storage(this.value);">
- 								<option value="0">RAM (Default)</option>
- 								<option value="1">Custom location</option>
--								<option value="2">NVRAM</option>
- 							</select>
- 							<span id="invalid_location" style="display:none;" class="formfontdesc">Cannot use NVRAM if IPTraffic is enabled!</span>
- 						</td>
 diff --git a/release/src/router/rc/init.c b/release/src/router/rc/init.c
+index 187619e..7519114 100644
 --- a/release/src/router/rc/init.c
 +++ b/release/src/router/rc/init.c
-@@ -20109,7 +20109,8 @@
+@@ -20109,7 +20109,8 @@ def_boot_reinit:
  	f_write_string("/proc/sys/kernel/core_pattern", "/tmp/core-%e-%g-%p-%s-%t-%u", 0, 0);
  	f_write_string("/proc/sys/fs/suid_dumpable", "2", 0, 0);
  #endif
@@ -60,9 +13,10 @@ diff --git a/release/src/router/rc/init.c b/release/src/router/rc/init.c
  	for (i = 0; i < sizeof(fatalsigs) / sizeof(fatalsigs[0]); i++) {
  		signal(fatalsigs[i], handle_fatalsigs);
 diff --git a/release/src/router/rc/services.c b/release/src/router/rc/services.c
+index 1789b9d..d393a4c 100644
 --- a/release/src/router/rc/services.c
 +++ b/release/src/router/rc/services.c
-@@ -10951,9 +10951,18 @@
+@@ -10951,9 +10951,18 @@ start_services(void)
  	apcli_start();
  #endif
  
@@ -84,9 +38,10 @@ diff --git a/release/src/router/rc/services.c b/release/src/router/rc/services.c
  #ifdef RTCONFIG_CONNTRACK
  	start_pctime_service();
 diff --git a/release/src/router/rc/watchdog.c b/release/src/router/rc/watchdog.c
+index bab412a..a5fc236 100644
 --- a/release/src/router/rc/watchdog.c
 +++ b/release/src/router/rc/watchdog.c
-@@ -159,7 +159,7 @@
+@@ -159,7 +159,7 @@ struct time_mapping_s time_mapping;
  
  //#if defined(RTCONFIG_JFFS2LOG) && defined(RTCONFIG_JFFS2)
  #if defined(RTCONFIG_JFFS2LOG) && (defined(RTCONFIG_JFFS2)||defined(RTCONFIG_BRCM_NAND_JFFS2))
@@ -95,7 +50,7 @@ diff --git a/release/src/router/rc/watchdog.c b/release/src/router/rc/watchdog.c
  static int log_commit_count = 0;
  #endif
  #if defined(RTCONFIG_USB_MODEM)
-@@ -7552,27 +7552,34 @@
+@@ -7552,27 +7552,36 @@ void qtn_module_check(void)
  #if defined(RTCONFIG_JFFS2LOG) && (defined(RTCONFIG_JFFS2)||defined(RTCONFIG_BRCM_NAND_JFFS2))
  void syslog_commit_check(void)
  {
@@ -110,6 +65,8 @@ diff --git a/release/src/router/rc/watchdog.c b/release/src/router/rc/watchdog.c
 +		return; /* 0 = keep syslog in /tmp RAM; stop_syslogd() still syncs on clean reboot */
  
  	snprintf(prefix, sizeof(prefix), "%s", nvram_safe_get("log_path"));
++	if (prefix[0] == '\0' || !d_exists(prefix))
++		return;
  	snprintf(path1, sizeof(path1), "%s/syslog.log", prefix);
 +	snprintf(path2, sizeof(path2), "%s/syslog.log-1", prefix);
  
@@ -141,3 +98,93 @@ diff --git a/release/src/router/rc/watchdog.c b/release/src/router/rc/watchdog.c
  
  		log_commit_count = 0;
  	}
+diff --git a/release/src/router/rstats/rstats.c b/release/src/router/rstats/rstats.c
+index f5373e0..53bf0e2 100755
+--- a/release/src/router/rstats/rstats.c
++++ b/release/src/router/rstats/rstats.c
+@@ -323,6 +323,8 @@ static void save(int quick)
+ 	time_t now;
+ 	struct tm *tms;
+ 	static int lastbak = -1;
++	static int nvram_rstats_cleanup_pending = 0;
++	unsigned char mac[6];
+ 
+ 	//_dprintf("%s: quick=%d\n", __FUNCTION__, quick);
+ 
+@@ -339,6 +341,20 @@ static void save(int quick)
+ 
+ 	comp(history_fn, &history, sizeof(history));
+ 
++	if (strcmp(save_path, "*nvram") == 0) {
++		/* Protect 128 KB (131072 B) NVRAM on RT-AC86U: auto-migrate *nvram to /jffs/tomato_rstats_<mac>.gz */
++		memset(mac, 0, sizeof(mac));
++		ether_atoe(get_lan_hwaddr(), mac);
++#ifdef RTCONFIG_GMAC3
++		if (nvram_match("gmac3_enable", "1"))
++			ether_atoe(nvram_safe_get("et2macaddr"), mac);
++#endif
++		nvram_set("rstats_path", "/jffs/");
++		snprintf(save_path, sizeof(save_path), "/jffs/tomato_rstats_%02x%02x%02x%02x%02x%02x.gz",
++			mac[0], mac[1], mac[2], mac[3], mac[4], mac[5]);
++		nvram_rstats_cleanup_pending = 1;
++	}
++
+ 	//_dprintf("%s: write source=%s\n", __FUNCTION__, save_path);
+ 	f_write_string(source_fn, save_path, 0, 0);
+ 
+@@ -348,7 +364,7 @@ static void save(int quick)
+ 
+ 	sprintf(hgz, "%s.gz", history_fn);
+ 
+-	if (strcmp(save_path, "*nvram") == 0) {
++	if (0) {
+ 		if (!wait_action_idle(10)) {
+ 			//_dprintf("%s: busy, not saving\n", __FUNCTION__);
+ 			return;
+@@ -400,6 +416,12 @@ static void save(int quick)
+ 
+ 					//_dprintf("%s: rename %s %s\n", __FUNCTION__, tmp, save_path);
+ 					if (rename(tmp, save_path) == 0) {
++						if (nvram_rstats_cleanup_pending) {
++							nvram_unset("rstats_data");
++							if (!nvram_match("debug_nocommit", "1"))
++								nvram_commit();
++							nvram_rstats_cleanup_pending = 0;
++						}
+ 						//_dprintf("%s: rename ok\n", __FUNCTION__);
+ 						break;
+ 					}
+diff --git a/release/src/router/www/Tools_OtherSettings.asp b/release/src/router/www/Tools_OtherSettings.asp
+index 47fa758..d67af91 100644
+--- a/release/src/router/www/Tools_OtherSettings.asp
++++ b/release/src/router/www/Tools_OtherSettings.asp
+@@ -460,7 +460,8 @@ function set_rstats_location()
+ 	}
+ 	else if (rstats_loc === "*nvram")
+ 	{
+-		document.form.rstats_location.value = "2";
++		document.form.rstats_location.value = "1";
++		document.form.rstats_path.value = "/jffs/";
+ 	}
+ 	else
+ 	{
+@@ -529,10 +530,7 @@ function applyRule(){
+ 
+ 	showLoading();
+ 
+-	if (document.form.rstats_location.value == "2")
+-	{
+-		document.form.rstats_path.value = "*nvram";
+-	} else if (document.form.rstats_location.value == "0")
++	if (document.form.rstats_location.value == "0")
+ 	{
+ 		document.form.rstats_path.value = "";
+ 	}
+@@ -686,7 +684,6 @@ function done_validating(action){
+ 							<select name="rstats_location" class="input_option" onchange="hide_rstats_storage(this.value);">
+ 								<option value="0">RAM (Default)</option>
+ 								<option value="1">Custom location</option>
+-								<option value="2">NVRAM</option>
+ 							</select>
+ 							<span id="invalid_location" style="display:none;" class="formfontdesc">Cannot use NVRAM if IPTraffic is enabled!</span>
+ 						</td>

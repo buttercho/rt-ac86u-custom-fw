@@ -112,11 +112,46 @@ class ElfInfo:
     e_type: int
     e_machine: int
     e_flags: int
+    has_interp: bool = False
     soname: str = ""
     needed: list[str] = field(default_factory=list)
     rpaths: list[str] = field(default_factory=list)
     defined_syms: set[str] = field(default_factory=set)
     und_syms: set[str] = field(default_factory=set)
+
+
+def elf_has_pt_interp(path: str) -> bool:
+    """Return True if an ELF32/ELF64 file carries a PT_INTERP program header (PIE executable / ld-aware DSO)."""
+    try:
+        with open(path, "rb") as fh:
+            hdr = fh.read(64)
+            if len(hdr) < 52 or hdr[:4] != ELF_MAGIC:
+                return False
+            elf_class = hdr[4]
+            endian = "<" if hdr[5] == 1 else ">"
+            if elf_class == ELFCLASS32:
+                e_phoff = struct.unpack_from(f"{endian}I", hdr, 28)[0]
+                e_phentsize, e_phnum = struct.unpack_from(f"{endian}HH", hdr, 42)
+                min_phent = 32
+            elif elf_class == ELFCLASS64 and len(hdr) >= 64:
+                e_phoff = struct.unpack_from(f"{endian}Q", hdr, 32)[0]
+                e_phentsize, e_phnum = struct.unpack_from(f"{endian}HH", hdr, 54)
+                min_phent = 56
+            else:
+                return False
+            if e_phnum == 0 or e_phnum > 256 or e_phentsize < min_phent:
+                return False
+            fh.seek(e_phoff)
+            phdrs = fh.read(e_phnum * e_phentsize)
+            if len(phdrs) < e_phnum * e_phentsize:
+                return False
+            for i in range(e_phnum):
+                p_type = struct.unpack_from(f"{endian}I", phdrs, i * e_phentsize)[0]
+                if p_type == 3:  # PT_INTERP
+                    return True
+    except OSError:
+        return False
+    return False
 
 
 def parse_elf_header(path: str) -> tuple[int, int, int, int] | None:
@@ -248,8 +283,8 @@ def populate_dynamic_metadata(elfs: list[ElfInfo], readelf_bin: str) -> None:
                         current.defined_syms.add(base_name)
 
 
-def parse_elf64_ko_sections(path: str) -> tuple[bytes, bytes, dict[str, int], dict[int, tuple[str, int]]]:
-    """Extract .modinfo, __versions, exported __crc_* symbols, and .rela__versions entries."""
+def parse_elf64_ko_sections(path: str) -> tuple[bytes, bytes, dict[str, int], set[str], dict[int, tuple[str, int]]]:
+    """Extract .modinfo, __versions, __crc_* / __ksymtab_strings exports, and .rela__versions entries."""
     with open(path, "rb") as fh:
         blob = fh.read()
     if blob[:4] != ELF_MAGIC or blob[4] != ELFCLASS64:
@@ -276,6 +311,7 @@ def parse_elf64_ko_sections(path: str) -> tuple[bytes, bytes, dict[str, int], di
     modinfo = b""
     versions = b""
     exported_crcs: dict[str, int] = {}
+    exported_names: set[str] = set()
     sym_names: list[str] = []
     rela_versions_sec: tuple[int, int, int] | None = None
 
@@ -285,6 +321,11 @@ def parse_elf64_ko_sections(path: str) -> tuple[bytes, bytes, dict[str, int], di
             modinfo = blob[sh_offset : sh_offset + sh_size]
         elif sname == "__versions":
             versions = blob[sh_offset : sh_offset + sh_size]
+        elif sname == "__ksymtab_strings":
+            raw_kstr = blob[sh_offset : sh_offset + sh_size]
+            for item in raw_kstr.split(b"\x00"):
+                if item:
+                    exported_names.add(item.decode("ascii", errors="replace"))
         elif sh_type == 4 and sname == ".rela__versions" and sh_entsize == 24:  # SHT_RELA
             rela_versions_sec = (sh_offset, sh_size, sh_entsize)
         elif sh_type == 2 and sh_entsize == 24:  # SHT_SYMTAB
@@ -313,7 +354,7 @@ def parse_elf64_ko_sections(path: str) -> tuple[bytes, bytes, dict[str, int], di
             if sym_idx < len(sym_names) and sym_names[sym_idx]:
                 reloc_offsets[r_offset] = (sym_names[sym_idx], r_addend)
 
-    return modinfo, versions, exported_crcs, reloc_offsets
+    return modinfo, versions, exported_crcs, exported_names, reloc_offsets
 
 
 def load_module_symvers(symvers_path: str) -> dict[str, int]:
@@ -373,7 +414,7 @@ def audit_rootfs(
                         errors.append(f"{rel}: unexpected 64-bit e_machine={e_machine}")
                     if not any(fnmatch.fnmatch(rel, p) for p in ALLOWED_AARCH64_PATTERNS):
                         errors.append(f"{rel}: unexpected 64-bit userspace binary outside ebtables/aarch64 allowlist")
-                dyn_elfs.append(ElfInfo(rel, full, elf_class, e_type, e_machine, e_flags))
+                dyn_elfs.append(ElfInfo(rel, full, elf_class, e_type, e_machine, e_flags, has_interp=elf_has_pt_interp(full)))
 
     populate_dynamic_metadata(dyn_elfs, readelf_bin)
 
@@ -414,10 +455,10 @@ def audit_rootfs(
                     closure.append(c)
                     queue.extend(c.needed)
 
-        # Every non-weak GLOBAL UND symbol in an executable must resolve in closure
-        # (Note: shared libraries can call callbacks provided by the main executable like httpd/rc,
-        # so enforce strict 0-unresolved-UND on all ET_EXEC binaries + standalone .so plugins with DT_NEEDED)
-        if e.e_type == ET_EXEC:
+        # Every non-weak GLOBAL UND symbol in an executable (including PIE ET_DYN with PT_INTERP,
+        # while excluding shared libraries like libc.so.6 that may also embed PT_INTERP) must resolve
+        is_pie_exec = e.e_type == ET_DYN and e.has_interp and ".so" not in os.path.basename(e.rel_path)
+        if e.e_type == ET_EXEC or is_pie_exec:
             avail_syms: set[str] = set()
             for lib in closure:
                 avail_syms |= lib.defined_syms
@@ -465,21 +506,27 @@ def audit_rootfs(
 
     # 4. Kernel .ko vermagic & symbol CRC audit
     sym_crcs: dict[str, int] = {}
-    if symvers_path and os.path.isfile(symvers_path):
+    has_symvers = bool(symvers_path and os.path.isfile(symvers_path))
+    if has_symvers:
         sym_crcs.update(load_module_symvers(symvers_path))
 
+    all_exported_names: set[str] = set()
     ko_parsed = []
     for kp in sorted(ko_paths):
         rel = "/" + os.path.relpath(kp, rootfs_dir).replace(os.sep, "/")
         try:
-            modinfo, versions, exported, reloc_offsets = parse_elf64_ko_sections(kp)
+            modinfo, versions, exported, exported_names, reloc_offsets = parse_elf64_ko_sections(kp)
         except Exception as exc:
             errors.append(f"{rel}: failed to parse ELF64 .ko: {exc}")
             continue
         sym_crcs.update(exported)
+        all_exported_names.update(exported.keys())
+        all_exported_names.update(exported_names)
         ko_parsed.append((rel, modinfo, versions, reloc_offsets))
 
-    if symvers_path and os.path.isfile(symvers_path) and len(ko_parsed) == 0:
+    all_known_ko_syms = set(sym_crcs.keys()) | all_exported_names
+
+    if has_symvers and len(ko_parsed) == 0:
         errors.append("No kernel .ko modules found in rootfs when --symvers was provided!")
 
     for rel, modinfo, versions, reloc_offsets in ko_parsed:
@@ -492,7 +539,7 @@ def audit_rootfs(
         if not vm.startswith(expected_vermagic_prefix):
             errors.append(f"{rel}: vermagic={vm!r} does not match expected {expected_vermagic_prefix!r}")
 
-        if versions and sym_crcs:
+        if versions and (sym_crcs or has_symvers):
             for pos in range(0, (len(versions) // 64) * 64, 64):
                 crc, raw_name = struct.unpack_from("<Q56s", versions, pos)
                 sname = raw_name.split(b"\x00", 1)[0].decode("ascii", errors="replace")
@@ -504,8 +551,19 @@ def audit_rootfs(
                         if rel_sym[6:] in sym_crcs:
                             crc = (sym_crcs[rel_sym[6:]] + rel_addend) & 0xFFFFFFFF
                         else:
+                            if has_symvers and sname not in all_known_ko_syms:
+                                errors.append(
+                                    f"{rel}: unresolved kernel symbol '{sname}' "
+                                    "(not in Module.symvers or any rootfs .ko export)"
+                                )
                             continue
-                if sname in sym_crcs and (crc & 0xFFFFFFFF) != (sym_crcs[sname] & 0xFFFFFFFF):
+                if sname not in sym_crcs:
+                    if has_symvers and sname not in all_known_ko_syms:
+                        errors.append(
+                            f"{rel}: unresolved kernel symbol '{sname}' "
+                            "(not in Module.symvers or any rootfs .ko export)"
+                        )
+                elif (crc & 0xFFFFFFFF) != (sym_crcs[sname] & 0xFFFFFFFF):
                     errors.append(
                         f"{rel}: symbol CRC mismatch for '{sname}': .ko=0x{crc & 0xFFFFFFFF:08x} "
                         f"vs kernel=0x{sym_crcs[sname] & 0xFFFFFFFF:08x}"
@@ -519,14 +577,21 @@ def audit_rootfs(
 
 
 def _build_synthetic_ko(
-    path: str, vermagic: str, imported_crcs: list[tuple[int, str]], use_rela_zero: bool = False
+    path: str,
+    vermagic: str,
+    imported_crcs: list[tuple[int, str]],
+    use_rela_zero: bool = False,
+    exported_syms: list[str] | None = None,
 ) -> None:
-    """Create a minimal valid ELF64 AArch64 ET_REL .ko with .modinfo, __versions, and optional .rela__versions."""
-    shstr = b"\x00.shstrtab\x00.modinfo\x00__versions\x00.strtab\x00.symtab\x00.rela__versions\x00"
+    """Create a minimal valid ELF64 AArch64 ET_REL .ko with .modinfo, __versions, .rela__versions, and __ksymtab_strings."""
+    shstr = b"\x00.shstrtab\x00.modinfo\x00__versions\x00.strtab\x00.symtab\x00.rela__versions\x00__ksymtab_strings\x00"
     modinfo = f"vermagic={vermagic}\x00license=Proprietary\x00".encode("ascii")
     versions = b"".join(
         struct.pack("<Q56s", 0 if use_rela_zero else crc, name.encode("ascii"))
         for crc, name in imported_crcs
+    )
+    ksymtab_strings = (
+        b"".join(s.encode("ascii") + b"\x00" for s in exported_syms) if exported_syms else b"\x00"
     )
 
     strtab = bytearray(b"\x00")
@@ -545,8 +610,10 @@ def _build_synthetic_ko(
     off_shstr = hdr_sz
     off_mod = off_shstr + len(shstr)
     off_ver = off_mod + len(modinfo)
-    off_str = (off_ver + len(versions) + 7) & ~7
-    pad1 = b"\x00" * (off_str - (off_ver + len(versions)))
+    off_kstr = (off_ver + len(versions) + 7) & ~7
+    pad0 = b"\x00" * (off_kstr - (off_ver + len(versions)))
+    off_str = (off_kstr + len(ksymtab_strings) + 7) & ~7
+    pad1 = b"\x00" * (off_str - (off_kstr + len(ksymtab_strings)))
     off_sym = (off_str + len(strtab) + 7) & ~7
     pad2 = b"\x00" * (off_sym - (off_str + len(strtab)))
     off_rela = (off_sym + len(symtab) + 7) & ~7
@@ -565,6 +632,7 @@ def _build_synthetic_ko(
         + shdr(31, 3, off_str, len(strtab))
         + shdr(39, 2, off_sym, len(symtab), link=4, entsize=24)
         + shdr(47, 4, off_rela, len(rela), link=5, entsize=24)
+        + shdr(63, 1, off_kstr, len(ksymtab_strings))
     )
     ehdr = struct.pack(
         "<4sBBBBB7xHHIQQQIHHHHHH",
@@ -585,11 +653,26 @@ def _build_synthetic_ko(
         0,
         0,
         64,
-        7,
+        8,
         1,
     )
     with open(path, "wb") as fh:
-        fh.write(ehdr + shstr + modinfo + versions + pad1 + strtab + pad2 + symtab + pad3 + rela + pad4 + shdrs)
+        fh.write(
+            ehdr
+            + shstr
+            + modinfo
+            + versions
+            + pad0
+            + ksymtab_strings
+            + pad1
+            + strtab
+            + pad2
+            + symtab
+            + pad3
+            + rela
+            + pad4
+            + shdrs
+        )
 
 
 def run_self_test() -> int:
@@ -639,7 +722,42 @@ def run_self_test() -> int:
         errs_crc = audit_rootfs(fs, symvers)
         assert any("CRC mismatch" in e for e in errs_crc), f"Expected CRC error, got: {errs_crc}"
 
-        # Negative case 2: forbidden lighttpd bloat + mismatched libexpat must fail!
+        # Negative case 2: unresolved kernel symbol in .ko (both direct & .rela__versions) must fail!
+        _build_synthetic_ko(
+            ko_path,
+            "4.1.27 SMP preempt mod_unload aarch64 ",
+            [(0x1234ABCD, "blog_sinit"), (0x99887766, "nonexistent_kernel_sym")],
+        )
+        errs_unres = audit_rootfs(fs, symvers)
+        assert any("unresolved kernel symbol 'nonexistent_kernel_sym'" in e for e in errs_unres), errs_unres
+
+        _build_synthetic_ko(
+            ko_path,
+            "4.1.27 SMP preempt mod_unload aarch64 ",
+            [(0x1234ABCD, "blog_sinit"), (0x99887766, "nonexistent_kernel_sym")],
+            use_rela_zero=True,
+        )
+        errs_unres_rela = audit_rootfs(fs, symvers)
+        assert any("unresolved kernel symbol 'nonexistent_kernel_sym'" in e for e in errs_unres_rela), errs_unres_rela
+
+        # Positive case 3: peer .ko export via stripped __ksymtab_strings resolves cleanly!
+        peer_ko = os.path.join(fs, "lib/modules/4.1.27/extra/pktrunner.ko")
+        _build_synthetic_ko(
+            peer_ko,
+            "4.1.27 SMP preempt mod_unload aarch64 ",
+            [(0x1234ABCD, "blog_sinit")],
+            exported_syms=["peer_exported_sym"],
+        )
+        _build_synthetic_ko(
+            ko_path,
+            "4.1.27 SMP preempt mod_unload aarch64 ",
+            [(0x1234ABCD, "blog_sinit"), (0x55667788, "peer_exported_sym")],
+        )
+        errs_peer = audit_rootfs(fs, symvers)
+        assert not errs_peer, f"Expected peer __ksymtab_strings export to pass, got: {errs_peer}"
+        os.remove(peer_ko)
+
+        # Negative case 3: forbidden lighttpd bloat + mismatched libexpat must fail!
         _build_synthetic_ko(
             ko_path,
             "4.1.27 SMP preempt mod_unload aarch64 ",
@@ -653,7 +771,7 @@ def run_self_test() -> int:
         assert any("lighttpd" in e for e in errs_bloat), errs_bloat
         assert any("libexpat.so" in e for e in errs_bloat), errs_bloat
 
-        # sstrip-tolerance self-test: PT_LOAD digest & readelf -D -Ws on section-stripped shared library
+        # sstrip & PIE executable tests
         gcc_bin = shutil.which("gcc")
         readelf_bin = shutil.which("readelf")
         if gcc_bin and readelf_bin:
@@ -675,7 +793,92 @@ def run_self_test() -> int:
             populate_dynamic_metadata([elf_sstrip], readelf_bin)
             assert "XML_ExpatVersion" in elf_sstrip.defined_syms, f"Missing sstrip sym: {elf_sstrip.defined_syms}"
 
-    print("==> STAGE 3 SELF-TEST PASSED (positive + .rela__versions + sstrip PT_LOAD/-D + CRC-mismatch + bloat/libexpat).")
+            # PIE (ET_DYN + PT_INTERP) test: unresolved symbol in PIE binary fails, while .so with PT_INTERP is skipped
+            pie_fs = os.path.join(tmp, "pie_fs")
+            os.makedirs(os.path.join(pie_fs, "lib/aarch64"), exist_ok=True)
+            os.makedirs(os.path.join(pie_fs, "usr/sbin"), exist_ok=True)
+            peer_c = os.path.join(tmp, "peer_pie.c")
+            peer_full_c = os.path.join(tmp, "peer_pie_full.c")
+            peer_full_so = os.path.join(tmp, "libpeer_full.so")
+            peer_so = os.path.join(pie_fs, "lib/aarch64/libpeer.so")
+            with open(peer_c, "w", encoding="utf-8") as fh:
+                fh.write("int pie_ok_sym(void) { return 42; }\n")
+            with open(peer_full_c, "w", encoding="utf-8") as fh:
+                fh.write(
+                    "int pie_ok_sym(void) { return 42; }\n"
+                    "int pie_missing_sym(void) { return 1; }\n"
+                    "int dso_callback(void) { return 2; }\n"
+                )
+            subprocess.run([gcc_bin, "-shared", "-fPIC", "-Wl,-soname,libpeer.so", peer_c, "-o", peer_so], check=True)
+            subprocess.run(
+                [gcc_bin, "-shared", "-fPIC", "-Wl,-soname,libpeer.so", peer_full_c, "-o", peer_full_so],
+                check=True,
+            )
+            pb = bytearray(open(peer_so, "rb").read())
+            struct.pack_into("<H", pb, 18, EM_AARCH64)
+            open(peer_so, "wb").write(pb)
+
+            # Build ET_DYN+PT_INTERP .so (like libc.so.6) with unresolved callback; must NOT fail as an executable
+            cb_c = os.path.join(tmp, "cb_dso.c")
+            cb_so = os.path.join(pie_fs, "lib/aarch64/libwith_interp.so")
+            with open(cb_c, "w", encoding="utf-8") as fh:
+                fh.write("extern int dso_callback(void);\nvoid _start(void) { (void)dso_callback(); }\n")
+            subprocess.run(
+                [
+                    gcc_bin, "-nostdlib", "-fPIE", "-pie",
+                    "-Wl,-e,_start",
+                    "-Wl,-dynamic-linker,/lib/aarch64/ld-linux-aarch64.so.1",
+                    cb_c, peer_full_so, "-o", cb_so,
+                ],
+                check=True,
+            )
+            cb_b = bytearray(open(cb_so, "rb").read())
+            struct.pack_into("<H", cb_b, 18, EM_AARCH64)
+            open(cb_so, "wb").write(cb_b)
+            assert elf_has_pt_interp(cb_so)
+
+            # Positive PIE binary calling only pie_ok_sym()
+            pie_ok_c = os.path.join(tmp, "pie_ok.c")
+            pie_ok_bin = os.path.join(pie_fs, "usr/sbin/ebtables_ok")
+            with open(pie_ok_c, "w", encoding="utf-8") as fh:
+                fh.write("extern int pie_ok_sym(void);\nvoid _start(void) { (void)pie_ok_sym(); }\n")
+            subprocess.run(
+                [
+                    gcc_bin, "-nostdlib", "-fPIE", "-pie",
+                    "-Wl,-e,_start",
+                    "-Wl,-dynamic-linker,/lib/aarch64/ld-linux-aarch64.so.1",
+                    pie_ok_c, peer_full_so, "-o", pie_ok_bin,
+                ],
+                check=True,
+            )
+            pok_b = bytearray(open(pie_ok_bin, "rb").read())
+            struct.pack_into("<H", pok_b, 18, EM_AARCH64)
+            open(pie_ok_bin, "wb").write(pok_b)
+            assert elf_has_pt_interp(pie_ok_bin)
+            errs_pie_ok = audit_rootfs(pie_fs)
+            assert not errs_pie_ok, f"Expected clean PIE + PT_INTERP .so audit, got: {errs_pie_ok}"
+
+            # Negative PIE binary calling pie_missing_sym()
+            pie_bad_c = os.path.join(tmp, "pie_bad.c")
+            pie_bad_bin = os.path.join(pie_fs, "usr/sbin/ebtables_bad")
+            with open(pie_bad_c, "w", encoding="utf-8") as fh:
+                fh.write("extern int pie_missing_sym(void);\nvoid _start(void) { (void)pie_missing_sym(); }\n")
+            subprocess.run(
+                [
+                    gcc_bin, "-nostdlib", "-fPIE", "-pie",
+                    "-Wl,-e,_start",
+                    "-Wl,-dynamic-linker,/lib/aarch64/ld-linux-aarch64.so.1",
+                    pie_bad_c, peer_full_so, "-o", pie_bad_bin,
+                ],
+                check=True,
+            )
+            pbad_b = bytearray(open(pie_bad_bin, "rb").read())
+            struct.pack_into("<H", pbad_b, 18, EM_AARCH64)
+            open(pie_bad_bin, "wb").write(pbad_b)
+            errs_pie_bad = audit_rootfs(pie_fs)
+            assert any("unresolved dynamic symbol(s)" in e and "pie_missing_sym" in e for e in errs_pie_bad), errs_pie_bad
+
+    print("==> STAGE 3 SELF-TEST PASSED (positive + .rela__versions + __ksymtab_strings + unresolved-.ko + PIE + sstrip).")
     return 0
 
 

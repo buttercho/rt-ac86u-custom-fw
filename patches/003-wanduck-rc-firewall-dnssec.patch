@@ -1,7 +1,8 @@
 diff --git a/release/src/router/inadyn/src/ddns.c b/release/src/router/inadyn/src/ddns.c
+index 8dcb588..e3570df 100644
 --- a/release/src/router/inadyn/src/ddns.c
 +++ b/release/src/router/inadyn/src/ddns.c
-@@ -88,9 +88,8 @@
+@@ -88,9 +88,8 @@ static int shell_transaction(ddns_t *ctx, ddns_info_t *info, const char *cmd)
  	FILE *pipe;
  	int rc = 0;
  
@@ -13,199 +14,33 @@ diff --git a/release/src/router/inadyn/src/ddns.c b/release/src/router/inadyn/sr
  
  	logit(LOG_DEBUG, "Starting command to get my public IP#: %s", ctx->request_buf);
  
-diff --git a/release/src/router/rc/wanduck.c b/release/src/router/rc/wanduck.c
---- a/release/src/router/rc/wanduck.c
-+++ b/release/src/router/rc/wanduck.c
-@@ -29,6 +29,10 @@
- #define NO_IOS_DETECT_INTERNET
+diff --git a/release/src/router/rc/firewall.c b/release/src/router/rc/firewall.c
+index ea9228e..1d2b3a4 100644
+--- a/release/src/router/rc/firewall.c
++++ b/release/src/router/rc/firewall.c
+@@ -4769,7 +4769,7 @@ TRACE_PT("write wl filter\n");
  
- static int wdbg = 0;
-+#define WAN_SWITCH_MIN_INTERVAL	30
-+#define CLIENT_IDLE_TIMEOUT	30
-+static long last_line_switch_ts = 0;
-+static long client_accept_ts[MAX_USER];
- 
- #define _wdbg(fmt, args...) do { if (wdbg) { dbg(fmt, ## args); }; } while (0)
- 
-@@ -647,12 +651,18 @@
- 	*/
- 
- 	/* Check for valid domain to avoid shell escaping */
--	if (!is_valid_domainname(target)
- #if defined(RTCONFIG_IPV6) && defined(RTCONFIG_USB_MODEM)
--		&& !(dualwan_unit__usbif(wan_unit) && modem_pdp == 2)
--#endif
--			)
-+	{
-+		struct in6_addr pdp_target;
-+		if (!is_valid_domainname(target)
-+			&& !(dualwan_unit__usbif(wan_unit) && modem_pdp == 2
-+				&& target != NULL && inet_pton(AF_INET6, target, &pdp_target) == 1))
-+			return -1;
-+	}
-+#else
-+	if (!is_valid_domainname(target))
- 		return -1;
-+#endif
- 
- 	if (debug)
- 		_dprintf("%s: %s %s\n", __FUNCTION__, "check", target);
-@@ -898,7 +908,7 @@
- 		/* ret > 0: status has been read, return real status
- 		 * ret = 0: child timeout or dead w/o status, return 0
- 		 * ret < 0: child read error, return -1 */
--		if (ret >= sizeof(status))
-+		if (ret >= (int)sizeof(status))
- 			ret = status;
- 		else if (ret != 0)
- 			ret = -1;
-@@ -948,7 +958,7 @@
- 		if (p) *p = '\0';
- 		if (inet_pton(AF_INET, wan_dns, &dns_server) != 1) {
- 			_dprintf("dns server %s is error\n", wan_dns);
--			return -1;
-+			_exit(1);
- 		}
- 		dns_server_sock.sin_family = AF_INET;
- 		dns_server_sock.sin_port = htons(53);
-@@ -1062,7 +1072,7 @@
- 	hints.ai_socktype = SOCK_RAW;
- 
- 	if ((err = getaddrinfo(name, NULL, &hints, res)) != 0) {
--		fprintf(stderr, "%s\n", strerror(err));
-+		fprintf(stderr, "%s\n", gai_strerror(err));
- 		return -1;
- 	}
- 	return 0;
-@@ -1097,6 +1107,7 @@
- 		if (paddr)
- 			break;
- 	}
-+	freeaddrinfo(res);
- 
- 	if (paddr) {
- 		// add route
-@@ -1304,9 +1315,9 @@
- 	}
- 
- 	if(protocol_num == IPPROTO_UDP)
--		type = SOCK_DGRAM;
-+		type = SOCK_DGRAM | SOCK_CLOEXEC;
- 	else
--		type = SOCK_STREAM;
-+		type = SOCK_STREAM | SOCK_CLOEXEC;
- 
- 	s = socket(PF_INET, type, protocol_num);
- 	if(s < 0){
-@@ -2462,7 +2473,7 @@
- 	char timebuf[100];
- 	char dut_addr[64];
- 	char dut_proto[16];
--	char dut_port[5];
-+	char dut_port[8];
- 	char redirection[100];
- 	char indexpage[128];
- 	int i=0, wl_url_hit=0;
-@@ -2580,8 +2591,8 @@
- 	memset(dest, 0, sizeof(dest));
- 	memset(host, 0, sizeof(host));
- 
--	for(i = 0; i < strlen(page_src); ++i){
--		if(i >= PATHLEN)
-+	for(i = 0; page_src[i] != '\0'; ++i){
-+		if(j >= (int)sizeof(dest) - 1)
- 			break;
- 
- 		if(page_src[i] == ' ' || page_src[i] == '?'){
-@@ -2591,12 +2602,14 @@
- 
- 		dest[j++] = page_src[i];
- 	}
-+	dest[j] = '\0';
- 
- 	if((hp = strstr(page_src, "Host:")) != NULL){
--		hp += 6;
-+		hp += 5;
-+		while(*hp == ' ' || *hp == '\t') hp++;
- 		j = 0;
--		for(i = 0; i < strlen(hp); ++i){
--			if(i >= 64)
-+		for(i = 0; hp[i] != '\0'; ++i){
-+			if(j >= (int)sizeof(host) - 1)
- 				break;
- 
- 			if(hp[i] == '\r' || hp[i] == '\n'){
-@@ -2618,7 +2631,7 @@
- 		parse_dst_url(line+5);
- 
- 		len = strlen(dst_url);
--		if((dst_url[len-4] == '.') &&
-+		if(len >= 4 && (dst_url[len-4] == '.') &&
- 				(dst_url[len-3] == 'i') &&
- 				(dst_url[len-2] == 'c') &&
- 				(dst_url[len-1] == 'o')){
-@@ -2805,7 +2818,7 @@
- 
- 	memset(line, 0, sizeof(line));
- 
--	if((n = read(sockfd, line, MAXLINE)) == 0){	// client close
-+	if((n = read(sockfd, line, sizeof(line) - 1)) == 0){	// client close
- 		close_socket(sockfd, T_HTTP);
- 
- 		return;
-@@ -3135,6 +3148,11 @@
+ #ifdef RTCONFIG_DNSFILTER
+ 	dnsfilter_dot_rules(fp);
+-#ifdef RTCONFIG_IPv6
++#ifdef RTCONFIG_IPV6
+ 	if (ipv6_enabled())
+ 		dnsfilter6_dot_rules(fp_ipv6);
  #endif
- 	char prefix[] = "wanXXXXXX_", cmd[32];
- 	int unit;
-+	long switch_now = uptime();
-+
-+	if (last_line_switch_ts > 0 && (switch_now - last_line_switch_ts) < WAN_SWITCH_MIN_INTERVAL)
-+		return 0;
-+	last_line_switch_ts = switch_now;
+@@ -6227,7 +6227,7 @@ TRACE_PT("write wl filter\n");
  
- 	for(unit = WAN_UNIT_FIRST; unit < WAN_UNIT_MAX; ++unit)
- 		if(unit == wan_unit)
-@@ -4982,7 +5000,8 @@
- 				rule_setup = 1;
- 
- 				handle_wan_line(other_wan_unit, rule_setup);
--				switch_wan_line(other_wan_unit, 0);
-+				if (switch_wan_line(other_wan_unit, 0))
-+					set_disconn_count(other_wan_unit, S_IDLE);
- 			}
+ #ifdef RTCONFIG_DNSFILTER
+ 	dnsfilter_dot_rules(fp);
+-#if defined(RTCONFIG_IPv6) && defined(HND_ROUTER)
++#if defined(RTCONFIG_IPV6) && defined(HND_ROUTER)
+ 	if (ipv6_enabled())
+ 		dnsfilter6_dot_rules(fp_ipv6);
  #endif
- 			else if(conn_state[other_wan_unit] == PHY_RECONN
-@@ -5049,6 +5068,18 @@
- 		start_demand_ppp(current_wan_unit, 1);
- 
- WANDUCK_SELECT:
-+		{
-+			long sweep_now = uptime();
-+			for(fd_i = 0; fd_i <= maxi; ++fd_i){
-+				if((sockfd = client[fd_i].sfd) >= 0 &&
-+				   client_accept_ts[fd_i] > 0 &&
-+				   (sweep_now - client_accept_ts[fd_i]) >= CLIENT_IDLE_TIMEOUT){
-+					FD_CLR(sockfd, &rset);
-+					close_socket(sockfd, T_HTTP);
-+					client_accept_ts[fd_i] = 0;
-+				}
-+			}
-+		}
- 		if((nready = select(maxfd+1, &rset, NULL, NULL, &tval)) <= 0)
- 			continue;
- 
-@@ -5068,6 +5099,7 @@
- 				if(client[fd_i].sfd < 0){
- 					client[fd_i].sfd = cur_sockfd;
- 					client[fd_i].type = T_HTTP;
-+					client_accept_ts[fd_i] = uptime();
- 					break;
- 				}
- 			}
 diff --git a/release/src/router/rc/services.c b/release/src/router/rc/services.c
+index 2798b29..1789b9d 100644
 --- a/release/src/router/rc/services.c
 +++ b/release/src/router/rc/services.c
-@@ -1361,8 +1361,9 @@
+@@ -1361,8 +1361,9 @@ void gen_apmode_dnsmasq(void)
  	fprintf(fp,"resolv-file=/tmp/resolv.conf\n");
  	fprintf(fp,"servers-file=/tmp/resolv.dnsmasq\n");
  	fprintf(fp,"no-poll\n");
@@ -217,7 +52,7 @@ diff --git a/release/src/router/rc/services.c b/release/src/router/rc/services.c
  	fprintf(fp,"min-port=4096\n");
  	fprintf(fp,"dhcp-range=guest,%s2,%s254,%s,%ds\n",
  		glan,glan, nvram_safe_get("lan_netmask_rt"), 86400);
-@@ -1558,8 +1559,9 @@
+@@ -1558,8 +1559,9 @@ void start_dnsmasq(void)
  				/* Faster for moving clients, if authoritative */
  				fprintf(fp, "dhcp-authoritative\n");
  				/* caching */
@@ -229,7 +64,7 @@ diff --git a/release/src/router/rc/services.c b/release/src/router/rc/services.c
  				fclose(fp);
  			}
  			else
-@@ -1661,10 +1663,11 @@
+@@ -1661,10 +1663,11 @@ void start_dnsmasq(void)
  		"resolv-file=%s\n", dmresolv);	// the real stuff is here
  	fprintf(fp, "servers-file=%s\n"		// additional servers list
  		    "no-poll\n"			// don't poll resolv file
@@ -243,20 +78,20 @@ diff --git a/release/src/router/rc/services.c b/release/src/router/rc/services.c
  
  	/* limit number of outstanding requests */
  	{
-@@ -1682,12 +1685,6 @@
- 	if (*value) {
- 		fprintf(fp, "domain=%s\n"
- 			    "expand-hosts\n", value);	// expand hostnames in hosts file
--	}
+@@ -1689,12 +1692,6 @@ void start_dnsmasq(void)
+ 		if (*value)
+ 			fprintf(fp, "local=/%s/\n", value);	// don't forward local domain queries upstream
+ 	}
 -	if (nvram_get_int("dns_fwd_local") != 1) {
 -		fprintf(fp, "bogus-priv\n"			// don't forward private reverse lookups upstream
 -		            "domain-needed\n");			// don't forward plain name queries upstream
 -		if (*value)
 -			fprintf(fp, "local=/%s/\n", value);	// don't forward local domain queries upstream
- 	}
- 	if (nvram_get_int("dns_fwd_local") != 1) {
- 		fprintf(fp, "bogus-priv\n"			// don't forward private reverse lookups upstream
-@@ -2069,6 +2066,7 @@
+-	}
+ 
+ 	if ((is_routing_enabled() && nvram_get_int("dhcp_enable_x"))
+ 		|| ((repeater_mode()
+@@ -2069,6 +2066,7 @@ void start_dnsmasq(void)
  #endif
  	if (nvram_get_int("dnssec_enable")) {
  		fprintf(fp, "trust-anchor=.,20326,8,2,E06D44B80B8F1D39A95C0B0D7C65D08458E880409BBC683457104237C7F8EC8D\n"
@@ -264,7 +99,7 @@ diff --git a/release/src/router/rc/services.c b/release/src/router/rc/services.c
  		            "dnssec\n");
  
  		/* If NTP isn't set yet, wait until rc's ntp signals us to start validating time */
-@@ -2114,6 +2112,7 @@
+@@ -2114,6 +2112,7 @@ void start_dnsmasq(void)
  #endif
  	if (nvram_get_int("dnssec_enable")) {
  		fprintf(fp, "trust-anchor=.,20326,8,2,E06D44B80B8F1D39A95C0B0D7C65D08458E880409BBC683457104237C7F8EC8D\n"
@@ -272,7 +107,7 @@ diff --git a/release/src/router/rc/services.c b/release/src/router/rc/services.c
  		            "dnssec\n");
  
  		/* If NTP isn't set yet, wait until rc's ntp signals us to start validating time */
-@@ -6669,6 +6668,7 @@
+@@ -6669,6 +6668,7 @@ void start_upnp(void)
  					"enable_nvgfn=%s\n"
  #endif
  					"secure_mode=%s\n"
@@ -280,7 +115,7 @@ diff --git a/release/src/router/rc/services.c b/release/src/router/rc/services.c
  					"upnp_nat_postrouting_chain=PUPNP\n"
  					"upnp_forward_chain=FUPNP\n"
  					"upnp_nat_chain=VUPNP\n"
-@@ -6693,6 +6693,7 @@
+@@ -6693,6 +6693,7 @@ void start_upnp(void)
  					gfn_mode,
  #endif
  					nvram_get_int("upnp_secure") ? "yes" : "no",	// secure_mode (only forward to self)
@@ -288,7 +123,7 @@ diff --git a/release/src/router/rc/services.c b/release/src/router/rc/services.c
  					nvram_get_int("upnp_ssdp_interval"),
  					get_lan_hostname(),
  					"ASUS Wireless Router",
-@@ -20984,12 +20985,12 @@
+@@ -20984,12 +20985,12 @@ set_captive_portal_adv_wl(void) {
  void
  overwrite_captive_portal_ssid(void) {
  	char wl_item[30];
@@ -303,31 +138,11 @@ diff --git a/release/src/router/rc/services.c b/release/src/router/rc/services.c
  
  	//ssid
  	(void)strcat_r(wl_if, "_ssid", wl_item);
-diff --git a/release/src/router/rc/firewall.c b/release/src/router/rc/firewall.c
---- a/release/src/router/rc/firewall.c
-+++ b/release/src/router/rc/firewall.c
-@@ -4769,7 +4769,7 @@
- 
- #ifdef RTCONFIG_DNSFILTER
- 	dnsfilter_dot_rules(fp);
--#ifdef RTCONFIG_IPv6
-+#ifdef RTCONFIG_IPV6
- 	if (ipv6_enabled())
- 		dnsfilter6_dot_rules(fp_ipv6);
- #endif
-@@ -6227,7 +6227,7 @@
- 
- #ifdef RTCONFIG_DNSFILTER
- 	dnsfilter_dot_rules(fp);
--#if defined(RTCONFIG_IPv6) && defined(HND_ROUTER)
-+#if defined(RTCONFIG_IPV6) && defined(HND_ROUTER)
- 	if (ipv6_enabled())
- 		dnsfilter6_dot_rules(fp_ipv6);
- #endif
 diff --git a/release/src/router/rc/usb.c b/release/src/router/rc/usb.c
+index 428cc1f..1538559 100644
 --- a/release/src/router/rc/usb.c
 +++ b/release/src/router/rc/usb.c
-@@ -1842,6 +1842,8 @@
+@@ -1842,6 +1842,8 @@ int umount_mountpoint(struct mntent *mnt, uint flags)
  _dprintf("cloudsync: dir=%s.\n", sync_dir);
  
  				char mounted_path[PATH_MAX], *ptr, *other_path;
@@ -336,7 +151,7 @@ diff --git a/release/src/router/rc/usb.c b/release/src/router/rc/usb.c
  				ptr = sync_dir+strlen(POOL_MOUNT_ROOT)+1;
  _dprintf("cloudsync: ptr=%s.\n", ptr);
  				if((other_path = strchr(ptr, '/')) != NULL){
-@@ -2364,6 +2366,8 @@
+@@ -2364,6 +2366,8 @@ _dprintf("cloudsync: cloud_token=%s.\n", cloud_token);
  						char mounted_path[PATH_MAX], *other_path;
  						char true_cloud_setting[PATH_MAX];
  
@@ -345,7 +160,7 @@ diff --git a/release/src/router/rc/usb.c b/release/src/router/rc/usb.c
  						ptr = sync_dir+strlen(POOL_MOUNT_ROOT)+1;
  						if((other_path = strchr(ptr, '/')) != NULL){
  							ptr = other_path;
-@@ -4422,6 +4426,8 @@
+@@ -4422,6 +4426,8 @@ void start_cloudsync(int fromUI)
  					continue;
  				}
  
@@ -354,7 +169,7 @@ diff --git a/release/src/router/rc/usb.c b/release/src/router/rc/usb.c
  				ptr = sync_dir+strlen(POOL_MOUNT_ROOT)+1;
  				if((other_path = strchr(ptr, '/')) != NULL){
  					ptr = other_path;
-@@ -5707,24 +5713,23 @@
+@@ -5707,24 +5713,23 @@ void webdav_account_default(void)
  	char *nv, *nvp, *b;
  	char *accname, *accpasswd;
  	int right;
@@ -384,3 +199,224 @@ diff --git a/release/src/router/rc/usb.c b/release/src/router/rc/usb.c
  			i++;
  		}
  		free(nv);
+diff --git a/release/src/router/rc/wanduck.c b/release/src/router/rc/wanduck.c
+index 79b019b..619964a 100644
+--- a/release/src/router/rc/wanduck.c
++++ b/release/src/router/rc/wanduck.c
+@@ -29,6 +29,10 @@
+ #define NO_IOS_DETECT_INTERNET
+ 
+ static int wdbg = 0;
++#define WAN_SWITCH_MIN_INTERVAL	30
++#define CLIENT_IDLE_TIMEOUT	30
++static long last_line_switch_ts = 0;
++static long client_accept_ts[MAX_USER];
+ 
+ #define _wdbg(fmt, args...) do { if (wdbg) { dbg(fmt, ## args); }; } while (0)
+ 
+@@ -647,12 +651,18 @@ int do_ping_detect(int wan_unit, const char *target)
+ 	*/
+ 
+ 	/* Check for valid domain to avoid shell escaping */
+-	if (!is_valid_domainname(target)
+ #if defined(RTCONFIG_IPV6) && defined(RTCONFIG_USB_MODEM)
+-		&& !(dualwan_unit__usbif(wan_unit) && modem_pdp == 2)
+-#endif
+-			)
++	{
++		struct in6_addr pdp_target;
++		if (!is_valid_domainname(target)
++			&& !(dualwan_unit__usbif(wan_unit) && modem_pdp == 2
++				&& target != NULL && inet_pton(AF_INET6, target, &pdp_target) == 1))
++			return -1;
++	}
++#else
++	if (!is_valid_domainname(target))
+ 		return -1;
++#endif
+ 
+ 	if (debug)
+ 		_dprintf("%s: %s %s\n", __FUNCTION__, "check", target);
+@@ -898,7 +908,7 @@ int do_dns_detect(int wan_unit)
+ 		/* ret > 0: status has been read, return real status
+ 		 * ret = 0: child timeout or dead w/o status, return 0
+ 		 * ret < 0: child read error, return -1 */
+-		if (ret >= sizeof(status))
++		if (ret >= (int)sizeof(status))
+ 			ret = status;
+ 		else if (ret != 0)
+ 			ret = -1;
+@@ -948,7 +958,7 @@ int do_dns_detect(int wan_unit)
+ 		if (p) *p = '\0';
+ 		if (inet_pton(AF_INET, wan_dns, &dns_server) != 1) {
+ 			_dprintf("dns server %s is error\n", wan_dns);
+-			return -1;
++			_exit(1);
+ 		}
+ 		dns_server_sock.sin_family = AF_INET;
+ 		dns_server_sock.sin_port = htons(53);
+@@ -1062,7 +1072,7 @@ int op_resolve(char *name, struct addrinfo **res) {
+ 	hints.ai_socktype = SOCK_RAW;
+ 
+ 	if ((err = getaddrinfo(name, NULL, &hints, res)) != 0) {
+-		fprintf(stderr, "%s\n", strerror(err));
++		fprintf(stderr, "%s\n", gai_strerror(err));
+ 		return -1;
+ 	}
+ 	return 0;
+@@ -1097,6 +1107,7 @@ int do_backup_ping_detect(int wan_unit)
+ 		if (paddr)
+ 			break;
+ 	}
++	freeaddrinfo(res);
+ 
+ 	if (paddr) {
+ 		// add route
+@@ -1150,6 +1161,13 @@ int switch_backup_line(int wan_unit, int restart_other)
+ 	char wan_ifname[16] = {0};
+ 	int unit = 0;
+ 	char buf[32] = {0};
++	long switch_now = uptime();
++
++	if (wan_primary_ifunit() == wan_unit)
++		return 0;
++	if (last_line_switch_ts > 0 && (switch_now - last_line_switch_ts) < WAN_SWITCH_MIN_INTERVAL)
++		return 0;
++	last_line_switch_ts = switch_now;
+ 
+ 	strlcpy(wan_ifname, get_wan_ifname(wan_unit), sizeof(wan_ifname));
+ 
+@@ -1304,9 +1322,9 @@ int passivesock(char *service, int protocol_num, int qlen){
+ 	}
+ 
+ 	if(protocol_num == IPPROTO_UDP)
+-		type = SOCK_DGRAM;
++		type = SOCK_DGRAM | SOCK_CLOEXEC;
+ 	else
+-		type = SOCK_STREAM;
++		type = SOCK_STREAM | SOCK_CLOEXEC;
+ 
+ 	s = socket(PF_INET, type, protocol_num);
+ 	if(s < 0){
+@@ -2462,7 +2480,7 @@ void send_page(int wan_unit, int sfd, char *file_dest, char *url){
+ 	char timebuf[100];
+ 	char dut_addr[64];
+ 	char dut_proto[16];
+-	char dut_port[5];
++	char dut_port[8];
+ 	char redirection[100];
+ 	char indexpage[128];
+ 	int i=0, wl_url_hit=0;
+@@ -2580,8 +2598,8 @@ void parse_dst_url(char *page_src){
+ 	memset(dest, 0, sizeof(dest));
+ 	memset(host, 0, sizeof(host));
+ 
+-	for(i = 0; i < strlen(page_src); ++i){
+-		if(i >= PATHLEN)
++	for(i = 0; page_src[i] != '\0'; ++i){
++		if(j >= (int)sizeof(dest) - 1)
+ 			break;
+ 
+ 		if(page_src[i] == ' ' || page_src[i] == '?'){
+@@ -2591,12 +2609,14 @@ void parse_dst_url(char *page_src){
+ 
+ 		dest[j++] = page_src[i];
+ 	}
++	dest[j] = '\0';
+ 
+ 	if((hp = strstr(page_src, "Host:")) != NULL){
+-		hp += 6;
++		hp += 5;
++		while(*hp == ' ' || *hp == '\t') hp++;
+ 		j = 0;
+-		for(i = 0; i < strlen(hp); ++i){
+-			if(i >= 64)
++		for(i = 0; hp[i] != '\0'; ++i){
++			if(j >= (int)sizeof(host) - 1)
+ 				break;
+ 
+ 			if(hp[i] == '\r' || hp[i] == '\n'){
+@@ -2618,7 +2638,7 @@ void handle_http_req(int sfd, char *line){
+ 		parse_dst_url(line+5);
+ 
+ 		len = strlen(dst_url);
+-		if((dst_url[len-4] == '.') &&
++		if(len >= 4 && (dst_url[len-4] == '.') &&
+ 				(dst_url[len-3] == 'i') &&
+ 				(dst_url[len-2] == 'c') &&
+ 				(dst_url[len-1] == 'o')){
+@@ -2805,7 +2825,7 @@ void run_http_serv(int sockfd){
+ 
+ 	memset(line, 0, sizeof(line));
+ 
+-	if((n = read(sockfd, line, MAXLINE)) == 0){	// client close
++	if((n = read(sockfd, line, sizeof(line) - 1)) == 0){	// client close
+ 		close_socket(sockfd, T_HTTP);
+ 
+ 		return;
+@@ -3135,6 +3155,7 @@ int switch_wan_line(const int wan_unit, const int restart_other){
+ #endif
+ 	char prefix[] = "wanXXXXXX_", cmd[32];
+ 	int unit;
++	long switch_now;
+ 
+ 	for(unit = WAN_UNIT_FIRST; unit < WAN_UNIT_MAX; ++unit)
+ 		if(unit == wan_unit)
+@@ -3155,6 +3176,11 @@ int switch_wan_line(const int wan_unit, const int restart_other){
+ 	}
+ #endif
+ 
++	switch_now = uptime();
++	if (last_line_switch_ts > 0 && (switch_now - last_line_switch_ts) < WAN_SWITCH_MIN_INTERVAL)
++		return 0;
++	last_line_switch_ts = switch_now;
++
+ #ifdef RTCONFIG_TR069
+ 	tr_switch_wan_line(wan_unit);
+ #endif
+@@ -4890,11 +4916,13 @@ _dprintf("nat_rule: start_nat_rules 6.\n");
+ 					)
+ 			{
+ 				_dprintf("# wanduck(%d): Switching the connect to the %d WAN line...\n", current_wan_unit, get_next_unit(current_wan_unit));
+-				set_disconn_count(current_wan_unit, S_IDLE);;
+-				if(!link_wan[current_wan_unit] && dualwan_unit__usbif(current_wan_unit))
+-					switch_wan_line(other_wan_unit, 0);
+-				else
+-					switch_wan_line(other_wan_unit, 1);
++				if(!link_wan[current_wan_unit] && dualwan_unit__usbif(current_wan_unit)) {
++					if (switch_wan_line(other_wan_unit, 0))
++						set_disconn_count(current_wan_unit, S_IDLE);
++				} else {
++					if (switch_wan_line(other_wan_unit, 1))
++						set_disconn_count(current_wan_unit, S_IDLE);
++				}
+ 			}
+ 			else
+ #endif // RTCONFIG_DUALWAN || RTCONFIG_USB_MODEM
+@@ -5049,6 +5077,18 @@ _dprintf("nat_rule: stop_nat_rules 7.\n");
+ 		start_demand_ppp(current_wan_unit, 1);
+ 
+ WANDUCK_SELECT:
++		{
++			long sweep_now = uptime();
++			for(fd_i = 0; fd_i <= maxi; ++fd_i){
++				if((sockfd = client[fd_i].sfd) >= 0 &&
++				   client_accept_ts[fd_i] > 0 &&
++				   (sweep_now - client_accept_ts[fd_i]) >= CLIENT_IDLE_TIMEOUT){
++					FD_CLR(sockfd, &rset);
++					close_socket(sockfd, T_HTTP);
++					client_accept_ts[fd_i] = 0;
++				}
++			}
++		}
+ 		if((nready = select(maxfd+1, &rset, NULL, NULL, &tval)) <= 0)
+ 			continue;
+ 
+@@ -5068,6 +5108,7 @@ WANDUCK_SELECT:
+ 				if(client[fd_i].sfd < 0){
+ 					client[fd_i].sfd = cur_sockfd;
+ 					client[fd_i].type = T_HTTP;
++					client_accept_ts[fd_i] = uptime();
+ 					break;
+ 				}
+ 			}

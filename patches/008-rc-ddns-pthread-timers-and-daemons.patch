@@ -312,6 +312,20 @@ index 4b51aea..3c1a19e 100644
  	if (need_commit)
  		nvram_commit();
  }
+diff --git a/release/src/router/rc/init.c b/release/src/router/rc/init.c
+index 7519114..9896a93 100644
+--- a/release/src/router/rc/init.c
++++ b/release/src/router/rc/init.c
+@@ -21550,7 +21550,8 @@ _dprintf("%s %d turnning on power on ethernet here\n", __func__, __LINE__);
+ 		}
+ 
+ #ifdef RTCONFIG_ASD
+-		monitor_asd();
++		if (!nvram_get_int("asd_disable"))
++			monitor_asd();
+ #endif
+ 		do {
+ 		ret = sigwaitinfo(&sigset, &info);
 diff --git a/release/src/router/rc/interface.c b/release/src/router/rc/interface.c
 index 981d1c4..9bafc9c 100644
 --- a/release/src/router/rc/interface.c
@@ -568,7 +582,7 @@ index d393a4c..c772188 100644
  	_eval(cmd, NULL, 0, &pid);
  }
 diff --git a/release/src/router/rc/watchdog.c b/release/src/router/rc/watchdog.c
-index 5247454..2e5da53 100644
+index a5fc236..241adcb 100644
 --- a/release/src/router/rc/watchdog.c
 +++ b/release/src/router/rc/watchdog.c
 @@ -4230,7 +4230,7 @@ void btn_check(void)
@@ -590,7 +604,7 @@ index 5247454..2e5da53 100644
  		{
  			if (activeTime[x] == '<')
  			schedCount++;
-@@ -10508,6 +10509,12 @@ void auto_firmware_check_merlin()
+@@ -10510,6 +10511,12 @@ void auto_firmware_check_merlin()
  		return;
  	}
  
@@ -604,7 +618,7 @@ index 5247454..2e5da53 100644
  		bootup_check_period--;
  		return;
 diff --git a/release/src/router/rc/wireguard.c b/release/src/router/rc/wireguard.c
-index 763b219..8a7b15f 100644
+index 763b219..b527b96 100644
 --- a/release/src/router/rc/wireguard.c
 +++ b/release/src/router/rc/wireguard.c
 @@ -175,30 +175,37 @@ static void _wg_client_check_conf(char* prefix)
@@ -649,7 +663,7 @@ index 763b219..8a7b15f 100644
  			}
 -			fclose(fp);
 +			fclose(bfp);
-+			eval("ip", "-batch", batch_file);
++			eval("ip", "-force", "-batch", batch_file);
 +			unlink(batch_file);
 +		} else if (batch_fd >= 0) {
 +			close(batch_fd);
@@ -660,10 +674,10 @@ index 763b219..8a7b15f 100644
  
  	// Allowed IPs
 diff --git a/release/src/router/rstats/rstats.c b/release/src/router/rstats/rstats.c
-index 49c7471..98520a8 100755
+index 53bf0e2..98b9bae 100755
 --- a/release/src/router/rstats/rstats.c
 +++ b/release/src/router/rstats/rstats.c
-@@ -977,7 +977,7 @@ static void calc(void)
+@@ -994,7 +994,7 @@ static void calc(void)
  	}
  #ifdef RTCONFIG_BCMARM
  	f = renew_devfile(f);
@@ -673,7 +687,7 @@ index 49c7471..98520a8 100755
  	memset(tmp_speed, 0, sizeof(tmp_speed));
  	while (fgets(buf, sizeof(buf), f)) {
 diff --git a/release/src/router/shared/defaults.c b/release/src/router/shared/defaults.c
-index bf4e283..3dde7ff 100644
+index bf4e283..3efaa3a 100644
 --- a/release/src/router/shared/defaults.c
 +++ b/release/src/router/shared/defaults.c
 @@ -1869,7 +1869,7 @@ struct nvram_tuple router_defaults[] = {
@@ -699,7 +713,7 @@ index bf4e283..3dde7ff 100644
  	{ "ct_max", "65536", CKN_STR6, CKN_TYPE_DEFAULT, CKN_ACC_LEVEL_DEFAULT, CKN_ENC_DEFAULT, 0 }, //Right-sized for 512 MB HND SLUB safety
  	{ "ct_hashsize", "16384", CKN_STR6, CKN_TYPE_DEFAULT, CKN_ACC_LEVEL_DEFAULT, CKN_ENC_DEFAULT, 0 },
 +	{ "asd_disable", "1", CKN_STR1, CKN_TYPE_DEFAULT, CKN_ACC_LEVEL_DEFAULT, CKN_ENC_DEFAULT, 0 },
-+	{ "mdns_enable", "0", CKN_STR1, CKN_TYPE_DEFAULT, CKN_ACC_LEVEL_DEFAULT, CKN_ENC_DEFAULT, 0 },
++	{ "mdns_enable", "1", CKN_STR1, CKN_TYPE_DEFAULT, CKN_ACC_LEVEL_DEFAULT, CKN_ENC_DEFAULT, 0 },
 +	{ "disable_infosvr", "0", CKN_STR1, CKN_TYPE_DEFAULT, CKN_ACC_LEVEL_DEFAULT, CKN_ENC_DEFAULT, 0 },
 +	{ "disable_lltd", "0", CKN_STR1, CKN_TYPE_DEFAULT, CKN_ACC_LEVEL_DEFAULT, CKN_ENC_DEFAULT, 0 },
  	{ "dns_fwd_local", "0", CKN_STR1, CKN_TYPE_DEFAULT, CKN_ACC_LEVEL_DEFAULT, CKN_ENC_DEFAULT, 0 },	// Forward queries for local domain to upstream DNS server
