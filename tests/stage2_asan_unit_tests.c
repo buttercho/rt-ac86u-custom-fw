@@ -19,7 +19,6 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
-#include <sys/queue.h>
 #include <sys/select.h>
 #include <sys/socket.h>
 #include <sys/stat.h>
@@ -555,27 +554,51 @@ static void test_httpd_validators(void) {
     assert(patched_validate_instance("wan0_ipaddr") == 0);
 }
 
-#ifndef TAILQ_FOREACH_SAFE
-#define TAILQ_FOREACH_SAFE(var, head, field, tvar) \
-    for ((var) = TAILQ_FIRST((head)); \
-         (var) && ((tvar) = TAILQ_NEXT((var), field), 1); \
-         (var) = (tvar))
-#endif
-
 struct test_conn_item {
-    TAILQ_ENTRY(test_conn_item) entry;
+    struct test_conn_item *next;
+    struct test_conn_item *prev;
     int fd;
     long deadline;
 };
 
-static void test_httpd_conn_list_tailq_safe(void) {
-    TAILQ_HEAD(, test_conn_item) head = TAILQ_HEAD_INITIALIZER(head);
-    int sp_idle[2], sp_ready[2], sp_closed[2];
-    assert(socketpair(AF_UNIX, SOCK_STREAM | SOCK_NONBLOCK, 0, sp_idle) == 0);
-    assert(socketpair(AF_UNIX, SOCK_STREAM | SOCK_NONBLOCK, 0, sp_ready) == 0);
-    assert(socketpair(AF_UNIX, SOCK_STREAM | SOCK_NONBLOCK, 0, sp_closed) == 0);
+static void test_conn_append(struct test_conn_item **head, struct test_conn_item **tail,
+                             struct test_conn_item *node) {
+    node->next = NULL;
+    node->prev = *tail;
+    if (*tail)
+        (*tail)->next = node;
+    else
+        *head = node;
+    *tail = node;
+}
 
-    assert(write(sp_ready[1], "GET / HTTP/1.1\r\n", 16) == 16);
+static void test_conn_remove(struct test_conn_item **head, struct test_conn_item **tail,
+                             struct test_conn_item *node) {
+    if (node->prev)
+        node->prev->next = node->next;
+    else
+        *head = node->next;
+    if (node->next)
+        node->next->prev = node->prev;
+    else
+        *tail = node->prev;
+    node->next = NULL;
+    node->prev = NULL;
+}
+
+static void test_httpd_conn_list_tailq_safe(void) {
+    struct test_conn_item *head = NULL;
+    struct test_conn_item *tail = NULL;
+    int sp_idle[2] = {-1, -1};
+    int sp_ready[2] = {-1, -1};
+    int sp_closed[2] = {-1, -1};
+    int rc_idle = socketpair(AF_UNIX, SOCK_STREAM | SOCK_NONBLOCK, 0, sp_idle);
+    int rc_ready = socketpair(AF_UNIX, SOCK_STREAM | SOCK_NONBLOCK, 0, sp_ready);
+    int rc_closed = socketpair(AF_UNIX, SOCK_STREAM | SOCK_NONBLOCK, 0, sp_closed);
+    assert(rc_idle == 0 && rc_ready == 0 && rc_closed == 0);
+
+    ssize_t w_ready = write(sp_ready[1], "GET / HTTP/1.1\r\n", 16);
+    assert(w_ready == 16);
     close(sp_closed[1]);
 
     struct test_conn_item *c_idle = calloc(1, sizeof(*c_idle));
@@ -589,11 +612,12 @@ static void test_httpd_conn_list_tailq_safe(void) {
     c_closed->fd = sp_closed[0];
     c_closed->deadline = 1000;
 
-    TAILQ_INSERT_TAIL(&head, c_idle, entry);
-    TAILQ_INSERT_TAIL(&head, c_ready, entry);
-    TAILQ_INSERT_TAIL(&head, c_closed, entry);
+    test_conn_append(&head, &tail, c_idle);
+    test_conn_append(&head, &tail, c_ready);
+    test_conn_append(&head, &tail, c_closed);
 
     fd_set active_rfds, rfds;
+    memset(&active_rfds, 0, sizeof(active_rfds));
     FD_ZERO(&active_rfds);
     FD_SET(c_idle->fd, &active_rfds);
     FD_SET(c_ready->fd, &active_rfds);
@@ -604,7 +628,8 @@ static void test_httpd_conn_list_tailq_safe(void) {
     int handled_ready = 0, dropped_closed = 0, deferred_idle = 0;
 
     struct test_conn_item *item, *tmp_item;
-    TAILQ_FOREACH_SAFE(item, &head, entry, tmp_item) {
+    for (item = head; item != NULL; item = tmp_item) {
+        tmp_item = item->next;
         if (item->deadline > now_sec && !FD_ISSET(item->fd, &rfds))
             continue;
         if (FD_ISSET(item->fd, &rfds)) {
@@ -617,7 +642,7 @@ static void test_httpd_conn_list_tailq_safe(void) {
             }
             if (peek_rc <= 0) {
                 FD_CLR(item->fd, &active_rfds);
-                TAILQ_REMOVE(&head, item, entry);
+                test_conn_remove(&head, &tail, item);
                 close(item->fd);
                 free(item);
                 dropped_closed++;
@@ -625,9 +650,10 @@ static void test_httpd_conn_list_tailq_safe(void) {
             }
         }
         FD_CLR(item->fd, &active_rfds);
-        TAILQ_REMOVE(&head, item, entry);
+        test_conn_remove(&head, &tail, item);
         char first = 0;
-        assert(read(item->fd, &first, 1) == 1 && first == 'G');
+        ssize_t rrc = read(item->fd, &first, 1);
+        assert(rrc == 1 && first == 'G');
         close(item->fd);
         free(item);
         handled_ready++;
@@ -636,13 +662,16 @@ static void test_httpd_conn_list_tailq_safe(void) {
     assert(deferred_idle == 1 && handled_ready == 1 && dropped_closed == 1);
     assert(!FD_ISSET(sp_idle[0], &rfds));
     assert(FD_ISSET(sp_idle[0], &active_rfds));
-    assert(TAILQ_FIRST(&head) == c_idle);
+    assert(head == c_idle && head->next == NULL);
 
-    TAILQ_REMOVE(&head, c_idle, entry);
-    close(sp_idle[0]);
+    while (head != NULL) {
+        struct test_conn_item *cur = head;
+        test_conn_remove(&head, &tail, cur);
+        close(cur->fd);
+        free(cur);
+    }
     close(sp_idle[1]);
     close(sp_ready[1]);
-    free(c_idle);
 }
 
 /* =========================================================================
@@ -774,6 +803,13 @@ static void test_inadyn_no_shell_injection(void) {
 /* =========================================================================
  * 6b. Patched rstats *nvram -> /jffs/tomato_rstats_<mac>.gz migration
  * ========================================================================= */
+static void sim_rstats_handle_rename(int rename_rc, int *has_rstats_data, int *cleanup_pending) {
+    if (rename_rc == 0 && *cleanup_pending) {
+        *has_rstats_data = 0;
+        *cleanup_pending = 0;
+    }
+}
+
 static void test_rstats_nvram_migration(void) {
     char save_path[96] = "*nvram";
     char nvram_rstats_path[32] = "*nvram";
@@ -791,19 +827,11 @@ static void test_rstats_nvram_migration(void) {
     assert(strcmp(save_path, "/jffs/tomato_rstats_04d4c4aabbcc.gz") == 0);
     assert(nvram_rstats_cleanup_pending == 1);
 
-    int rename_rc = -1;
-    if (rename_rc == 0 && nvram_rstats_cleanup_pending) {
-        has_rstats_data = 0;
-        nvram_rstats_cleanup_pending = 0;
-    }
+    sim_rstats_handle_rename(-1, &has_rstats_data, &nvram_rstats_cleanup_pending);
     assert(has_rstats_data == 1);
     assert(nvram_rstats_cleanup_pending == 1);
 
-    rename_rc = 0;
-    if (rename_rc == 0 && nvram_rstats_cleanup_pending) {
-        has_rstats_data = 0;
-        nvram_rstats_cleanup_pending = 0;
-    }
+    sim_rstats_handle_rename(0, &has_rstats_data, &nvram_rstats_cleanup_pending);
     assert(has_rstats_data == 0);
     assert(nvram_rstats_cleanup_pending == 0);
 }
@@ -951,34 +979,44 @@ static void test_busybox_tar_cve_2026_108119(void) {
     assert(tar_is_safe_link_target("libfoo.so.1.0") == 1);
 
     char tmpdir[] = "/tmp/stage2_tar_XXXXXX";
-    assert(mkdtemp(tmpdir) != NULL);
+    char *mkd = mkdtemp(tmpdir);
+    assert(mkd != NULL);
     char sym_path[256];
     snprintf(sym_path, sizeof(sym_path), "%s/escape_dir", tmpdir);
-    assert(symlink("/tmp", sym_path) == 0);
+    int sym_rc1 = symlink("/tmp", sym_path);
+    assert(sym_rc1 == 0);
 
     char extract_target[300];
     snprintf(extract_target, sizeof(extract_target), "%s/escape_dir/services-start", tmpdir);
-    assert(tar_has_intermediate_symlink(extract_target) == 1);
+    int has_sym = tar_has_intermediate_symlink(extract_target);
+    assert(has_sym == 1);
 
     char preserved[300];
     snprintf(preserved, sizeof(preserved), "%s/keep.txt", tmpdir);
     int kfd = open(preserved, O_WRONLY | O_CREAT | O_TRUNC, 0600);
     assert(kfd >= 0);
-    assert(write(kfd, "SAFE", 4) == 4);
+    ssize_t kw = write(kfd, "SAFE", 4);
+    assert(kw == 4);
     close(kfd);
 
-    assert(sim_tar_extract_entry(preserved, 0, "../etc/shadow", 1) == -1);
-    assert(sim_tar_extract_entry(preserved, 1, "/jffs/pwn", 0) == -1);
-    assert(sim_tar_extract_entry(preserved, 0, "a/..", 1) == -1);
+    int trc1 = sim_tar_extract_entry(preserved, 0, "../etc/shadow", 1);
+    int trc2 = sim_tar_extract_entry(preserved, 1, "/jffs/pwn", 0);
+    int trc3 = sim_tar_extract_entry(preserved, 0, "a/..", 1);
+    assert(trc1 == -1 && trc2 == -1 && trc3 == -1);
     struct stat keep_st;
-    assert(lstat(preserved, &keep_st) == 0);
+    int lrc = lstat(preserved, &keep_st);
+    assert(lrc == 0);
 
     char leaf_sym[300];
     snprintf(leaf_sym, sizeof(leaf_sym), "%s/leaf_sym", tmpdir);
-    assert(symlink(preserved, leaf_sym) == 0);
+    int sym_rc2 = symlink(preserved, leaf_sym);
+    assert(sym_rc2 == 0);
     errno = 0;
     int ofd = open(leaf_sym, O_WRONLY | O_CREAT | O_TRUNC | O_NOFOLLOW, 0600);
-    assert(ofd == -1 && errno == ELOOP);
+    int open_err = errno;
+    if (ofd >= 0)
+        close(ofd);
+    assert(ofd == -1 && open_err == ELOOP);
 
     unlink(leaf_sym);
     unlink(preserved);
@@ -1577,21 +1615,36 @@ static void sim_init_main_loop_asd(int asd_disable) {
 static void test_set2_bcm4906_rps_and_asd_gate(void) {
     /* 1. Verify direct sysfs BCM4906 wired RPS/RFS across {br0, eth0..eth4} leaves dhd eth5/eth6 untouched */
     char sys_root[] = "/tmp/stage2_rps_XXXXXX";
-    assert(mkdtemp(sys_root) != NULL);
+    char *rps_mkd = mkdtemp(sys_root);
+    assert(rps_mkd != NULL);
     static const char *const wired[] = { "br0", "eth0", "eth1", "eth2", "eth3", "eth4" };
     char d[512], p1[512], p2[512];
     for (size_t i = 0; i < sizeof(wired) / sizeof(wired[0]); i++) {
-        snprintf(d, sizeof(d), "%s/%s", sys_root, wired[i]); assert(mkdir(d, 0700) == 0);
-        snprintf(d, sizeof(d), "%s/%s/queues", sys_root, wired[i]); assert(mkdir(d, 0700) == 0);
-        snprintf(d, sizeof(d), "%s/%s/queues/rx-0", sys_root, wired[i]); assert(mkdir(d, 0700) == 0);
+        int mrc;
+        snprintf(d, sizeof(d), "%s/%s", sys_root, wired[i]);
+        mrc = mkdir(d, 0700);
+        assert(mrc == 0);
+        snprintf(d, sizeof(d), "%s/%s/queues", sys_root, wired[i]);
+        mrc = mkdir(d, 0700);
+        assert(mrc == 0);
+        snprintf(d, sizeof(d), "%s/%s/queues/rx-0", sys_root, wired[i]);
+        mrc = mkdir(d, 0700);
+        assert(mrc == 0);
         snprintf(p1, sizeof(p1), "%s/%s/queues/rx-0/rps_cpus", sys_root, wired[i]);
         snprintf(p2, sizeof(p2), "%s/%s/queues/rx-0/rps_flow_cnt", sys_root, wired[i]);
         create_empty_or_text(p1, "0");
         create_empty_or_text(p2, "0");
     }
-    snprintf(d, sizeof(d), "%s/eth5", sys_root); assert(mkdir(d, 0700) == 0);
-    snprintf(d, sizeof(d), "%s/eth5/queues", sys_root); assert(mkdir(d, 0700) == 0);
-    snprintf(d, sizeof(d), "%s/eth5/queues/rx-0", sys_root); assert(mkdir(d, 0700) == 0);
+    int emrc;
+    snprintf(d, sizeof(d), "%s/eth5", sys_root);
+    emrc = mkdir(d, 0700);
+    assert(emrc == 0);
+    snprintf(d, sizeof(d), "%s/eth5/queues", sys_root);
+    emrc = mkdir(d, 0700);
+    assert(emrc == 0);
+    snprintf(d, sizeof(d), "%s/eth5/queues/rx-0", sys_root);
+    emrc = mkdir(d, 0700);
+    assert(emrc == 0);
     snprintf(p1, sizeof(p1), "%s/eth5/queues/rx-0/rps_cpus", sys_root);
     create_empty_or_text(p1, "keep");
 
