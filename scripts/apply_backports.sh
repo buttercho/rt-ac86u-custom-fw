@@ -195,7 +195,7 @@ if [[ "${MODE}" == "full" ]]; then
     # Preserve pre-generated Autotools timestamps on 3004.388 dropbear (AC_PREREQ 2.70) & wget (automake 1.17)
     # so Ubuntu 20.04 (autoconf 2.69 / automake 1.16.1) never attempts spurious maintainer-mode regeneration
     python3 - "${MERLIN_DIR}" <<'PYEOF'
-import os, sys, time
+import os, re, sys, time
 
 router_dir = os.path.join(sys.argv[1], "release/src/router")
 
@@ -350,7 +350,7 @@ PYEOF
 
     echo "==> [Step 3/4] Applying surgical C security fixes (BusyBox udhcpc/tar, libxml2, libovpn)..."
     python3 - "${MERLIN_DIR}" <<'PYEOF'
-import os, sys
+import os, re, sys
 
 merlin = sys.argv[1]
 
@@ -605,6 +605,17 @@ db_passwd_path = os.path.join(merlin, "release/src/router/dropbear/src/svr-authp
 with open(db_passwd_path, "r", encoding="utf-8", errors="surrogateescape") as fh:
     if "asus_openssl_crypt" in fh.read():
         raise SystemExit("FATAL: remaining asus_openssl_crypt call in dropbear/src/svr-authpasswd.c!")
+
+# 7. Stamp firmware EXTENDNO so router WebUI & nvram display 386.14_2-<build_label> (default: sec2026)
+build_label = os.environ.get("BUILD_LABEL", "sec2026").strip() or "sec2026"
+if not re.fullmatch(r"[A-Za-z0-9._-]+", build_label):
+    raise SystemExit(f"FATAL: Invalid BUILD_LABEL {build_label!r}")
+patch_exact(
+    "release/src-rt/version.conf",
+    "EXTENDNO=2\n",
+    f"EXTENDNO=2-{build_label}\n",
+    f"version.conf EXTENDNO=2-{build_label}"
+)
 PYEOF
 fi
 

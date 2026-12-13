@@ -101,6 +101,8 @@ jobs:
           fetch-depth: 1
 
       - name: Apply 2024-2026 dependency backports & modular RT-AC86U patches
+        env:
+          BUILD_LABEL: ${{ inputs.build_label || 'sec2026' }}
         run: |
           chmod +x "${GITHUB_WORKSPACE}/custom-fw/scripts/"*.sh "${GITHUB_WORKSPACE}/custom-fw/tests/"*.sh
           "${GITHUB_WORKSPACE}/custom-fw/scripts/apply_backports.sh" "${GITHUB_WORKSPACE}/asuswrt-merlin.ng"
