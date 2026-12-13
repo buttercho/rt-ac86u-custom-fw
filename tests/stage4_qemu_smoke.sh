@@ -167,8 +167,10 @@ echo "[stage4:webui] Auditing patched WebUI .asp templates..."
 SURVEY_ASP="${ROOTFS}/www/Advanced_Wireless_Survey.asp"
 OTHER_ASP="${ROOTFS}/www/Tools_OtherSettings.asp"
 
-grep -q 'htmlEnDeCode.htmlEncode(decodeURIComponent(' "${SURVEY_ASP}" \
+grep -q 'htmlEnDeCode.htmlEncode(decodeURIComponentSafe(' "${SURVEY_ASP}" \
     || { echo "FATAL: Missing htmlEncode XSS fix in Advanced_Wireless_Survey.asp!" >&2; exit 1; }
+grep -q 'safe_mac' "${SURVEY_ASP}" \
+    || { echo "FATAL: Missing safe_mac MAC sanitization in Advanced_Wireless_Survey.asp!" >&2; exit 1; }
 if grep -q 'value="\*nvram"' "${OTHER_ASP}"; then
     echo "FATAL: Dangerous rstats *nvram option still present in Tools_OtherSettings.asp!" >&2
     exit 1
