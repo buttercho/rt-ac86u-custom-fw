@@ -366,7 +366,7 @@ jobs:
           name: RT-AC86U-386.14_2-${{ inputs.build_label || 'sec2026.12' }}
           path: dist/*
           if-no-files-found: error
-          retention-days: 30
+          retention-days: 3
 
       - name: Save Broadcom HND GCC 5.3 toolchains cache
         if: always() && steps.cache-toolchains.outputs.cache-hit != 'true'
