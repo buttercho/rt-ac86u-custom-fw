@@ -115,11 +115,11 @@ echo "${DNSMASQ_TEST_OUT}"
 echo "${DNSMASQ_TEST_OUT}" | grep -qi "syntax check OK" \
     || { echo "FATAL: dnsmasq --test failed on KSK-2024 config!" >&2; exit 1; }
 
-# 3. Dropbear 2026.94 + Live Ed25519 Key Generation
-echo "[stage4:dropbear] Testing Dropbear 2026.94 & Ed25519 hostkey generation..."
+# 3. Dropbear 2026.95 + Live Ed25519 Key Generation
+echo "[stage4:dropbear] Testing Dropbear 2026.95 & Ed25519 hostkey generation..."
 DB_VER="$(run_arm32 "${ROOTFS}/usr/bin/dropbearmulti" dropbear -V 2>&1 || run_arm32 "${ROOTFS}/usr/sbin/dropbear" -V 2>&1)"
 echo "${DB_VER}"
-echo "${DB_VER}" | grep -q "2026.94" || { echo "FATAL: Expected Dropbear 2026.94!" >&2; exit 1; }
+echo "${DB_VER}" | grep -q "2026.95" || { echo "FATAL: Expected Dropbear 2026.95!" >&2; exit 1; }
 if [[ -x "${ROOTFS}/usr/bin/dropbearkey" || -L "${ROOTFS}/usr/bin/dropbearkey" ]]; then
     run_arm32 "${ROOTFS}/usr/bin/dropbearkey" -t ed25519 -f "${TMP_WORK}/ed25519_host_key" >/dev/null
     test -s "${TMP_WORK}/ed25519_host_key"
@@ -133,7 +133,7 @@ echo "${OVPN_VER}" | grep -q "2.6.23" || { echo "FATAL: Expected OpenVPN 2.6.23!
 run_arm32 "${ROOTFS}/usr/sbin/openvpn" --genkey secret "${TMP_WORK}/ovpn.key"
 test -s "${TMP_WORK}/ovpn.key"
 
-# 5. curl 8.17.0, wget 1.25.0, sqlite 3.54.1, miniupnpd 2.3.11, busybox, 64-bit ebtables
+# 5. curl 8.17.0, wget 1.25.0 (+2026 CVE patches), sqlite 3.54.1, miniupnpd 2.3.11 (+2.3.12 sec), busybox, 64-bit ebtables
 echo "[stage4:daemons] Testing curl, wget, sqlite3, miniupnpd, busybox, and 64-bit ebtables..."
 CURL_VER="$(run_arm32 "${ROOTFS}/usr/sbin/curl" --version | head -n 1)"
 echo "${CURL_VER}"

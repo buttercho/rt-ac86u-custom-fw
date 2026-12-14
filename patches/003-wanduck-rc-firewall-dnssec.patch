@@ -1,3 +1,16 @@
+diff --git a/release/src-rt-5.02hnd/kernel/linux-4.1/net/ipv6/netfilter/nf_conntrack_reasm.c b/release/src-rt-5.02hnd/kernel/linux-4.1/net/ipv6/netfilter/nf_conntrack_reasm.c
+index d235ed7..ca6250c 100644
+--- a/release/src-rt-5.02hnd/kernel/linux-4.1/net/ipv6/netfilter/nf_conntrack_reasm.c
++++ b/release/src-rt-5.02hnd/kernel/linux-4.1/net/ipv6/netfilter/nf_conntrack_reasm.c
+@@ -519,7 +519,7 @@ find_prev_fhdr(struct sk_buff *skb, u8 *prevhdrp, int *prevhoff, int *fhoff)
+ {
+ 	u8 nexthdr = ipv6_hdr(skb)->nexthdr;
+ 	const int netoff = skb_network_offset(skb);
+-	u8 prev_nhoff = netoff + offsetof(struct ipv6hdr, nexthdr);
++	int prev_nhoff = netoff + offsetof(struct ipv6hdr, nexthdr); /* CVE-2026-139281 */
+ 	int start = netoff + sizeof(struct ipv6hdr);
+ 	int len = skb->len - start;
+ 	u8 prevhdr = NEXTHDR_IPV6;
 diff --git a/release/src/router/inadyn/src/ddns.c b/release/src/router/inadyn/src/ddns.c
 index 8dcb588..e3570df 100644
 --- a/release/src/router/inadyn/src/ddns.c
@@ -37,7 +50,7 @@ index ea9228e..1d2b3a4 100644
  		dnsfilter6_dot_rules(fp_ipv6);
  #endif
 diff --git a/release/src/router/rc/services.c b/release/src/router/rc/services.c
-index 2798b29..1789b9d 100644
+index 2798b29..5647b4f 100644
 --- a/release/src/router/rc/services.c
 +++ b/release/src/router/rc/services.c
 @@ -1361,8 +1361,9 @@ void gen_apmode_dnsmasq(void)
@@ -91,7 +104,27 @@ index 2798b29..1789b9d 100644
  
  	if ((is_routing_enabled() && nvram_get_int("dhcp_enable_x"))
  		|| ((repeater_mode()
-@@ -2069,6 +2066,7 @@ void start_dnsmasq(void)
+@@ -1973,12 +1970,14 @@ void start_dnsmasq(void)
+ 		/* DNS server */
+ 		value = nvram_safe_get("ipv6_dns1_x");
+ 		value2 = nvram_safe_get("ipv6_dns2_x");
+-		const char *p = NULL, *p2 = NULL;
+-		if ((*value && *(p = ipv6_address(value))) || (*value2 && *(p2 = ipv6_address(value2))))
++		/* 6cb8733f66: ipv6_address() returns a static buffer; test each separately */
++		int valid = *value && *ipv6_address(value);
++		int valid2 = *value2 && *ipv6_address(value2);
++		if (valid || valid2)
+ 			fprintf(fp, "dhcp-option=lan,option6:23,%s%s%s\n",
+-				(*value && *p ? value : "0.0.0.0"),
+-				(*value && *p && *value2 && *p2 ? "," : ""),
+-				(*value2 && *p2 ? value2 : ""));
++				(valid ? value : ""),
++				(valid && valid2 ? "," : ""),
++				(valid2 ? value2 : ""));
+ 		else
+ 			fprintf(fp, "dhcp-option=lan,option6:23,[::]\n");
+ 
+@@ -2069,6 +2068,7 @@ void start_dnsmasq(void)
  #endif
  	if (nvram_get_int("dnssec_enable")) {
  		fprintf(fp, "trust-anchor=.,20326,8,2,E06D44B80B8F1D39A95C0B0D7C65D08458E880409BBC683457104237C7F8EC8D\n"
@@ -99,7 +132,7 @@ index 2798b29..1789b9d 100644
  		            "dnssec\n");
  
  		/* If NTP isn't set yet, wait until rc's ntp signals us to start validating time */
-@@ -2114,6 +2112,7 @@ void start_dnsmasq(void)
+@@ -2114,6 +2114,7 @@ void start_dnsmasq(void)
  #endif
  	if (nvram_get_int("dnssec_enable")) {
  		fprintf(fp, "trust-anchor=.,20326,8,2,E06D44B80B8F1D39A95C0B0D7C65D08458E880409BBC683457104237C7F8EC8D\n"
@@ -107,7 +140,7 @@ index 2798b29..1789b9d 100644
  		            "dnssec\n");
  
  		/* If NTP isn't set yet, wait until rc's ntp signals us to start validating time */
-@@ -6669,6 +6668,7 @@ void start_upnp(void)
+@@ -6669,6 +6670,7 @@ void start_upnp(void)
  					"enable_nvgfn=%s\n"
  #endif
  					"secure_mode=%s\n"
@@ -115,7 +148,7 @@ index 2798b29..1789b9d 100644
  					"upnp_nat_postrouting_chain=PUPNP\n"
  					"upnp_forward_chain=FUPNP\n"
  					"upnp_nat_chain=VUPNP\n"
-@@ -6693,6 +6693,7 @@ void start_upnp(void)
+@@ -6693,6 +6695,7 @@ void start_upnp(void)
  					gfn_mode,
  #endif
  					nvram_get_int("upnp_secure") ? "yes" : "no",	// secure_mode (only forward to self)
@@ -123,7 +156,7 @@ index 2798b29..1789b9d 100644
  					nvram_get_int("upnp_ssdp_interval"),
  					get_lan_hostname(),
  					"ASUS Wireless Router",
-@@ -20984,12 +20985,12 @@ set_captive_portal_adv_wl(void) {
+@@ -20984,12 +20987,12 @@ set_captive_portal_adv_wl(void) {
  void
  overwrite_captive_portal_ssid(void) {
  	char wl_item[30];
@@ -139,7 +172,7 @@ index 2798b29..1789b9d 100644
  	//ssid
  	(void)strcat_r(wl_if, "_ssid", wl_item);
 diff --git a/release/src/router/rc/usb.c b/release/src/router/rc/usb.c
-index 428cc1f..1538559 100644
+index 2f45518..af273ed 100644
 --- a/release/src/router/rc/usb.c
 +++ b/release/src/router/rc/usb.c
 @@ -1842,6 +1842,8 @@ int umount_mountpoint(struct mntent *mnt, uint flags)
@@ -160,7 +193,7 @@ index 428cc1f..1538559 100644
  						ptr = sync_dir+strlen(POOL_MOUNT_ROOT)+1;
  						if((other_path = strchr(ptr, '/')) != NULL){
  							ptr = other_path;
-@@ -4422,6 +4426,8 @@ void start_cloudsync(int fromUI)
+@@ -4423,6 +4427,8 @@ void start_cloudsync(int fromUI)
  					continue;
  				}
  
@@ -169,7 +202,7 @@ index 428cc1f..1538559 100644
  				ptr = sync_dir+strlen(POOL_MOUNT_ROOT)+1;
  				if((other_path = strchr(ptr, '/')) != NULL){
  					ptr = other_path;
-@@ -5707,24 +5713,23 @@ void webdav_account_default(void)
+@@ -5708,24 +5714,23 @@ void webdav_account_default(void)
  	char *nv, *nvp, *b;
  	char *accname, *accpasswd;
  	int right;

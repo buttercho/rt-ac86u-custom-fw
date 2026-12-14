@@ -1,5 +1,42 @@
+diff --git a/release/src/router/httpd/data_arrays.c b/release/src/router/httpd/data_arrays.c
+index c98fc37..4f567ee 100644
+--- a/release/src/router/httpd/data_arrays.c
++++ b/release/src/router/httpd/data_arrays.c
+@@ -66,6 +66,14 @@
+ 
+ #include <json.h>
+ 
++/* SEC-2026-004 (6a5d301d51/58860e3c94): lease files hold LAN client text embedded in JS */
++static void strip_lease_chars(char *str, const char *chars)
++{
++	for (; *str; str++)
++		if (strchr(chars, *str))
++			*str = '_';
++}
++
+ int
+ ej_get_leases_array(int eid, webs_t wp, int argc, char_t **argv)
+ {
+@@ -100,6 +108,9 @@ ej_get_leases_array(int eid, webs_t wp, int argc, char_t **argv)
+ 			name[32] = '\0';
+ 		}
+ 
++		/* dnsmasq accepts any printable char before '@' in client hostnames */
++		strip_lease_chars(name, "<>&\"'\\\r");
++
+ 		if (inet_pton(AF_INET6, ipaddr, &addr6) != 0) {
+ 			/* skip ipv6 leases, they have no hwaddr, but client id */
+ 			// hwaddr = next ? : "";
+@@ -235,6 +246,7 @@ ej_get_upnp_array(int eid, webs_t wp, int argc, char_t **argv)
+ 			"%199[^\n]",
+ 			proto, eport, iaddr, iport, timestamp, desc) < 5) continue;
+ 
++		strip_lease_chars(desc, "<>&\"'\\\r");
+ 		if (str_escape_quotes(desc2, desc, sizeof(desc2)) == 0)
+ 			strlcpy(desc2, desc, sizeof(desc2));
+ 
 diff --git a/release/src/router/httpd/httpd.c b/release/src/router/httpd/httpd.c
-index 6dbcd71..25c9b01 100644
+index 6dbcd71..2cac854 100644
 --- a/release/src/router/httpd/httpd.c
 +++ b/release/src/router/httpd/httpd.c
 @@ -712,7 +712,7 @@ send_token_headers( int status, char* title, char* extra_header, char* mime_type
@@ -11,7 +48,17 @@ index 6dbcd71..25c9b01 100644
  
      (void) fprintf( conn_fp, "Connection: close\r\n" );
      (void) fprintf( conn_fp, "\r\n" );
-@@ -2545,6 +2545,23 @@ reload_cert:
+@@ -1328,6 +1328,9 @@ handle_request(void)
+ 				break;
+ 			}
+ 		}
++		/* SEC-2026-004 (ddcc09d69e): enforce Referer check on jffsupload.cgi */
++		if (!do_referer && match("jffsupload.cgi*", url))
++			do_referer = CHECK_REFERER;
+ 	}
+ 
+ 	x_Setting = nvram_get_int("x_Setting");
+@@ -2545,6 +2548,23 @@ reload_cert:
  			if (item->deadline > tv.tv_sec && !FD_ISSET(item->fd, &rfds))
  				continue;
  
@@ -35,6 +82,61 @@ index 6dbcd71..25c9b01 100644
  			/* Delete from active connections */
  			FD_CLR(item->fd, &active_rfds);
  			TAILQ_REMOVE(&pool.head, item, entry);
+diff --git a/release/src/router/httpd/sysdeps/web-broadcom-am.c b/release/src/router/httpd/sysdeps/web-broadcom-am.c
+index c6a5528..61ed419 100644
+--- a/release/src/router/httpd/sysdeps/web-broadcom-am.c
++++ b/release/src/router/httpd/sysdeps/web-broadcom-am.c
+@@ -401,7 +401,15 @@ ej_wl_unit_status_array(int eid, webs_t wp, int argc, char_t **argv, int unit)
+ 			&& (nvram_get_int("wlc_band") == unit))
+ 			sprintf(prefix, "wl%d.%d_", unit, 1);
+ #endif
+-		ret += websWrite(wp, "\"Repeater ( SSID local: %s )\"", nvram_safe_get(strcat_r(prefix, "ssid", tmp)));
++		{
++			char ssidraw[64], ssidbuf[128], *p_ss;
++			strlcpy(ssidraw, nvram_safe_get(strcat_r(prefix, "ssid", tmp)), sizeof(ssidraw));
++			for (p_ss = ssidraw; *p_ss; p_ss++)
++				if (strchr("<>&\"'\\\r\n", *p_ss))
++					*p_ss = '_';
++			str_escape_quotes(ssidbuf, ssidraw, sizeof(ssidbuf));
++			ret += websWrite(wp, "\"Repeater ( SSID local: %s )\"", ssidbuf);
++		}
+ 	}
+ #ifdef RTCONFIG_PROXYSTA
+ 	else if (nvram_match(strcat_r(prefix, "mode", tmp), "psta"))
+@@ -561,8 +569,14 @@ sta_list:
+ 			}
+ 			if (leaselistptr) free(leaselistptr);
+ 
+-			if ((found) && (str_escape_quotes(hostnameentry, tmp, sizeof(hostnameentry)) == 0 ))
+-				strlcpy(hostnameentry, tmp, sizeof(hostnameentry));
++			if (found) {
++				char *p_hn;
++				for (p_hn = tmp; *p_hn; p_hn++)
++					if (strchr("<>&\"'\\\r", *p_hn))
++						*p_hn = '_';
++				if (str_escape_quotes(hostnameentry, tmp, sizeof(hostnameentry)) == 0)
++					strlcpy(hostnameentry, tmp, sizeof(hostnameentry));
++			}
+ 
+ 			switch (found) {
+ 			case 0:	// Not in arplist nor in leaselist
+@@ -737,8 +751,14 @@ sta_list:
+ 					}
+ 					if (leaselistptr) free(leaselistptr);
+ 
+-					if ((found) && (str_escape_quotes(hostnameentry, tmp,sizeof(hostnameentry)) == 0 ))
+-						strlcpy(hostnameentry, tmp, sizeof(hostnameentry));
++					if (found) {
++						char *p_hn;
++						for (p_hn = tmp; *p_hn; p_hn++)
++							if (strchr("<>&\"'\\\r", *p_hn))
++								*p_hn = '_';
++						if (str_escape_quotes(hostnameentry, tmp, sizeof(hostnameentry)) == 0)
++							strlcpy(hostnameentry, tmp, sizeof(hostnameentry));
++					}
+ 
+ 					switch (found) {
+ 					case 0:	// Not in arplist nor in leaselist
 diff --git a/release/src/router/httpd/sysinfo.c b/release/src/router/httpd/sysinfo.c
 index 7fc43b9..3a9931a 100644
 --- a/release/src/router/httpd/sysinfo.c
@@ -67,7 +169,7 @@ index 7fc43b9..3a9931a 100644
  					snprintf(result, sizeof result, "%s", nvram_get("bl_version"));
  				}
 diff --git a/release/src/router/httpd/web.c b/release/src/router/httpd/web.c
-index 4096177..9378bf4 100644
+index 4096177..3c87c79 100644
 --- a/release/src/router/httpd/web.c
 +++ b/release/src/router/httpd/web.c
 @@ -973,7 +973,7 @@ void sys_script(char *name)
@@ -307,11 +409,11 @@ index 4096177..9378bf4 100644
 +        free(productid);
 +        free(odmpid);
 +        return;
-+    }
-+    for(i = 0; odmpid[i] != '\0' && i < (int)sizeof(lowercase_pid) - 1; i++){
-+        lowercase_pid[i] = tolower((unsigned char)odmpid[i]);
      }
 -    *p = '\0';
++    for(i = 0; odmpid[i] != '\0' && i < (int)sizeof(lowercase_pid) - 1; i++){
++        lowercase_pid[i] = tolower((unsigned char)odmpid[i]);
++    }
 +    lowercase_pid[i] = '\0';
  
      if(strlen(odmpid) > 0 && strcmp(odmpid, productid))
@@ -390,6 +492,27 @@ index 4096177..9378bf4 100644
  
  	// 0: app, 1: mac
  	sqlite_Stat_hook(2, client, mode, dura, date, &retval, wp);
+@@ -29378,8 +29424,10 @@ ej_get_cfg_clientlist(int eid, webs_t wp, int argc, char **argv){
+ 		memset(config_conv_buf, 0, sizeof(config_conv_buf));
+ 		snprintf(re_mac_file_name, sizeof(re_mac_file_name), "/tmp/%s.json", rmac_buf);
+ 		reMacFileObj = json_object_from_file(re_mac_file_name);
+-		if (reMacFileObj) {
++		if (json_object_is_type(reMacFileObj, json_type_object)) {
+ 			json_object_object_foreach(reMacFileObj, key, val) {
++				if (!json_object_is_type(val, json_type_object))
++					continue;
+ 				reMac_misc_obj = val;
+ 				json_object_object_del(reMac_misc_obj, "action_script"); /* filter unnecessary info */
+ 				json_object_object_get_ex(reMac_misc_obj, "cfg_alias", &reMac_misc_cfg_alias);
+@@ -29398,6 +29446,8 @@ ej_get_cfg_clientlist(int eid, webs_t wp, int argc, char **argv){
+ 			escape_json_char(config_buf, config_conv_buf, 1);
+ 			json_object_put(reMacFileObj);
+ 		}
++		else if (reMacFileObj)
++			json_object_put(reMacFileObj);
+ 
+ 		/* get capability */
+ 		memset(capability_buf, 0, sizeof(capability_buf));
 diff --git a/release/src/router/shared/defaults.c b/release/src/router/shared/defaults.c
 index d9522fa..0a342d0 100644
 --- a/release/src/router/shared/defaults.c

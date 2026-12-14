@@ -12,17 +12,17 @@ Self-contained patchset, dependency backport orchestrator, 5-stage fail-closed v
 - Strictly preserves `NATNL_AICLOUD=y NATNL_AIHOME=y BWDPI=y AMAS=y SW_HW_AUTH=y UUPLUGIN=y` at compile time so closed-source `httpd/prebuild/RT-AC86U/*.o` and `rc/prebuild/RT-AC86U/*.o` link with 100% symbol/ABI parity.
 
 ### 2. 2024–2026 Dependency Backports (`scripts/apply_backports.sh`)
-- **Synced from Merlin `3004.388.13` (`5a50083681`):**
-  - `dnsmasq 2.93` (+ `union bigname` `(MAXDNAME * 2) + 1` & `blockdata` fixes) + `nettle 3.10.2` + **IANA 2024 DNSSEC Root KSK (`38696`)**
-  - `dropbear 2026.94` (fixes `CVE-2025-14282` CVSS 9.8 + post-quantum `mlkem768` KEX)
-  - `miniupnpd 2.3.11` (`CVE-2026-5720`, `CVE-2026-107159` + `pcp_allow_thirdparty=no`)
-  - `openssl-1.1` (`1.1.1w` + 20+ 2024–2026 CVE patches, zero `libcrypto.so.1.1` ABI risk)
-  - `curl 8.17.0`, `wget 1.25.0` (`CVE-2024-10524`), `haveged 1.9.27`, `nano 7.2`, `libcap-ng 0.8.4`, `wsdd2`, `wireguard-tools`, and Oct 2026 Mozilla `ca-bundle.crt` (removes distrusted `emSign` root).
+- **Synced from Merlin `3004.388.13_2` (`da266b3ee3`):**
+  - `dnsmasq 2.93` (+ `union bigname`, `blockdata`, and 9 Dec 2026 DNSSEC/heap/cache-poisoning fixes) + `nettle 3.10.2` + **IANA 2024 DNSSEC Root KSK (`38696`)**
+  - `dropbear 2026.95` (fixes `CVE-2025-14282` CVSS 9.8, `CVE-2026-146431` CVSS 8.7 32-bit ECDSA timing leak + post-quantum `mlkem768` KEX)
+  - `miniupnpd 2.3.11` (`CVE-2026-5720`, `CVE-2026-107159`, `pcp_allow_thirdparty=no`, + `2.3.12` `DeletePortMappingRange` secure-mode & `malloc()` fixes)
+  - `openssl-1.1` (`1.1.1w` + 23+ 2024–2026 CVE patches incl. `CVE-2026-84786`, `CVE-2026-107496`, `CVE-2026-107493`, zero `libcrypto.so.1.1` ABI risk)
+  - `curl 8.17.0` (highest `curl 8.x` supporting OpenSSL `1.1.1w`; `8.18.0+` requires OpenSSL `3.0.0+`), `wget 1.25.0` (`CVE-2024-10524`, `CVE-2021-31879`, `CVE-2026-15146`, `CVE-2026-58469..58472`), `haveged 1.9.27`, `nano 7.2`, `libcap-ng 0.8.4`, `wsdd2`, `wireguard-tools`, and Dec 2026 Mozilla `ca-bundle.crt` (removes distrusted `emSign` roots).
 - **Cryptographically Pinned Upstream Tarballs (SONAME-Locked):**
   - `zlib 1.3.2` (`libz.so.1` — fixes `CVE-2022-37434`, `CVE-2023-45853`, `CVE-2026-27171`)
-  - `expat 2.10.0` (`libexpat.so.1` + `/lib/public/libexpat.so` overwrite)
+  - `expat 2.11.0` (`libexpat.so.1` + `/lib/public/libexpat.so` overwrite — fixes `CVE-2026-134703`, `CVE-2026-124317`, `CVE-2026-128241`)
   - `sqlite 3.54.1` amalgamation (`libsqlite3.so.0`)
-  - `openvpn 2.6.23` (`CVE-2025-12106`, `CVE-2026-35058`, `CVE-2026-40215`, preserving Merlin's `#ifdef ASUSWRT` VPN Director hooks)
+  - `openvpn 2.6.23` (`CVE-2025-12106`, `CVE-2026-35058`, `CVE-2026-40215`, + surgical `CVE-2026-142094` & `CVE-2026-84790` backports, preserving Merlin's `#ifdef ASUSWRT` VPN Director hooks)
 - **Surgical C Backports:**
   - `busybox 1.25.1` `udhcpc` WAN DHCP integer underflow (`CVE-2026-88833`) & `tar` symlink traversal (`CVE-2026-108119`), `libxml2` `xmlBuildQName` (`CVE-2025-6021`), and `libovpn` `>= 2048`-bit DH enforcement.
 
