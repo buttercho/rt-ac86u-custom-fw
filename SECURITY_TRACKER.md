@@ -1,4 +1,4 @@
-# ASUS RT-AC86U (`386.14_2-sec2026`) Security Patch Tracker & Deduplication Ledger
+# ASUS RT-AC86U (`386.14_2-sec2026.12`) Security Patch Tracker & Deduplication Ledger
 
 > **Purpose:** Single source of truth for tracking pending, applied, mitigated, and non-applicable security updates for [`buttercho/rt-ac86u-custom-fw`](https://github.com/buttercho/rt-ac86u-custom-fw).
 > - **For the User:** Update `Status` (`OPEN` → `APPLIED`), `Applied Commit`, and `Applied Date` as patches are merged and flashed.
@@ -10,7 +10,7 @@
 
 | Field | Value |
 | :--- | :--- |
-| **Target Repo** | `buttercho/rt-ac86u-custom-fw` (`main`) |
+| **Target Repo** | `buttercho/rt-ac86u-custom-fw` (`main`, `386.14_2-sec2026.12`) |
 | **Base Firmware** | Asuswrt-Merlin `386.14_2` (`6a5df61aab6f3fa2dffc518994d42e4f2a27fb2b`) |
 | **Pinned Merlin `3004.388` Sync** | `da266b3ee3` (`3004.388.13_2`, `2026-12-11`) |
 | **Latest Upstream Merlin `3004.388` Release** | `3004.388.13_2` (`da266b3ee3`, `2026-12-11`) |

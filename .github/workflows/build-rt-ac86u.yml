@@ -1,4 +1,4 @@
-name: Build & Verify RT-AC86U Custom Firmware (386.14_2-sec2026)
+name: Build & Verify RT-AC86U Custom Firmware (386.14_2-sec2026.12)
 
 on:
   workflow_dispatch:
@@ -6,7 +6,7 @@ on:
       build_label:
         description: "Artifact version suffix"
         required: false
-        default: "sec2026"
+        default: "sec2026.12"
         type: string
   push:
     branches:
@@ -102,7 +102,7 @@ jobs:
 
       - name: Apply 2024-2026 dependency backports & modular RT-AC86U patches
         env:
-          BUILD_LABEL: ${{ inputs.build_label || 'sec2026' }}
+          BUILD_LABEL: ${{ inputs.build_label || 'sec2026.12' }}
         run: |
           chmod +x "${GITHUB_WORKSPACE}/custom-fw/scripts/"*.sh "${GITHUB_WORKSPACE}/custom-fw/tests/"*.sh
           "${GITHUB_WORKSPACE}/custom-fw/scripts/apply_backports.sh" "${GITHUB_WORKSPACE}/asuswrt-merlin.ng"
@@ -363,7 +363,7 @@ jobs:
       - name: Upload verified RT-AC86U _ubi.w firmware & pre-flash toolkit
         uses: actions/upload-artifact@v4
         with:
-          name: RT-AC86U-386.14_2-${{ inputs.build_label || 'sec2026' }}
+          name: RT-AC86U-386.14_2-${{ inputs.build_label || 'sec2026.12' }}
           path: dist/*
           if-no-files-found: error
           retention-days: 30

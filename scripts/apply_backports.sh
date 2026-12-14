@@ -975,8 +975,8 @@ patch_exact(
     "miniupnpd 2.3.12 GetListOfPortMappings wildcard iaddr"
 )
 
-# 9. Stamp firmware EXTENDNO so router WebUI & nvram display 386.14_2-<build_label> (default: sec2026)
-build_label = os.environ.get("BUILD_LABEL", "sec2026").strip() or "sec2026"
+# 9. Stamp firmware EXTENDNO so router WebUI & nvram display 386.14_2-<build_label> (default: sec2026.12)
+build_label = os.environ.get("BUILD_LABEL", "sec2026.12").strip() or "sec2026.12"
 if not re.fullmatch(r"[A-Za-z0-9._-]+", build_label):
     raise SystemExit(f"FATAL: Invalid BUILD_LABEL {build_label!r}")
 patch_exact(

@@ -1,4 +1,4 @@
-# ASUS RT-AC86U Hardened & Tuned Firmware (`386.14_2-sec2026`)
+# ASUS RT-AC86U Hardened & Tuned Firmware (`386.14_2-sec2026.12`)
 
 Self-contained patchset, dependency backport orchestrator, 5-stage fail-closed verification suite, and GitHub Actions CI build pipeline for the **ASUS RT-AC86U** (`BCM4906` Cortex-A53 / `94908HND`), built on `Asuswrt-Merlin 386.14_2` (`6a5df61aab6f3fa2dffc518994d42e4f2a27fb2b`).
 
@@ -51,7 +51,7 @@ Self-contained patchset, dependency backport orchestrator, 5-stage fail-closed v
 git remote add origin https://github.com/<YOUR_GITHUB_USER>/rt-ac86u-custom-fw.git
 git push -u origin main
 ```
-Open **Actions -> Build & Verify RT-AC86U Custom Firmware** on GitHub (starts automatically on push or via **Run workflow**). Once Stages 1–5 pass (~45–65 min), download the `RT-AC86U-386.14_2-sec2026` artifact zip containing:
+Open **Actions -> Build & Verify RT-AC86U Custom Firmware** on GitHub (starts automatically on push or via **Run workflow**). Once Stages 1–5 pass (~45–65 min), download the `RT-AC86U-386.14_2-sec2026.12` artifact zip containing:
 - `RT-AC86U_386.14_2_ubi.w`
 - `SHA256SUMS.txt`
 - `TEST_REPORT.md`
